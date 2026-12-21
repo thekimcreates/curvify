@@ -4,7 +4,11 @@
   "package": "dev.thekimcreates.curvify.mixin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "curvify.refmap.json",
+  "mixins": [
+    "PsdShapeMixin"
+  ],
   "client": [
+    "PsdRenderMixin",
     "RailModifierScreenMixin"
   ],
   "injectors": {

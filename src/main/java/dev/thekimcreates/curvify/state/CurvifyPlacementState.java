@@ -19,6 +19,11 @@ public final class CurvifyPlacementState extends PersistentState {
     );
 
     private final Map<String, PlacementRecord> placements = new LinkedHashMap<>();
+    public final PanelIndex index = new PanelIndex();
+
+    public void forEach(java.util.function.BiConsumer<String, PlacementRecord> consumer) {
+        placements.forEach(consumer);
+    }
 
     public CurvifyPlacementState() {
     }
@@ -27,9 +32,11 @@ public final class CurvifyPlacementState extends PersistentState {
         final NbtCompound placementsNbt = nbt.getCompound(PLACEMENTS);
         placementsNbt.getKeys().forEach(railId -> {
             try {
-                placements.put(railId, PlacementRecord.fromNbt(placementsNbt.getCompound(railId)));
-            } catch (RuntimeException ignored) {
-                // Ignore one malformed record rather than losing every placement in the dimension.
+                PlacementRecord record = PlacementRecord.fromNbt(placementsNbt.getCompound(railId));
+                placements.put(railId, record);
+                index.add(record.panels());
+            } catch (RuntimeException error) {
+                dev.thekimcreates.curvify.Curvify.LOGGER.warn("Cannot read placement {}", railId, error);
             }
         });
     }
@@ -39,13 +46,16 @@ public final class CurvifyPlacementState extends PersistentState {
     }
 
     public void put(String railId, PlacementRecord record) {
-        placements.put(railId, record);
+        PlacementRecord old = placements.put(railId, record);
+        if (old != null) index.remove(old.panels());
+        index.add(record.panels());
         markDirty();
     }
 
     public Optional<PlacementRecord> remove(String railId) {
         final PlacementRecord removed = placements.remove(railId);
         if (removed != null) {
+            index.remove(removed.panels());
             markDirty();
         }
         return Optional.ofNullable(removed);

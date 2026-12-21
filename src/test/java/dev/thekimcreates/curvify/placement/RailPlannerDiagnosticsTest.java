@@ -35,7 +35,8 @@ final class RailPlannerDiagnosticsTest {
                     final Rail rail = new Rail(new MessagePackReader(unpacker));
                     for (int configIndex = 0; configIndex < configurations.size(); configIndex++) {
                         try {
-                            RailPlacementPlanner.create(rail, configurations.get(configIndex));
+                            var config = configurations.get(configIndex);
+                            CurveGeometryTest.assertSeams(RailPlacementPlanner.create(rail, config), config);
                         } catch (RuntimeException exception) {
                             failures.add(path.getFileName() + " config " + configIndex + ": " + exception.getMessage());
                         }
@@ -45,7 +46,8 @@ final class RailPlannerDiagnosticsTest {
                 }
             }
         }
-        System.out.printf("Scanned %d rails; %d planner failures%n", total, failures.size());
+        assertTrue(total > 0, "Empty rail directory");
+        System.out.printf("Scanned %d rails, %d plans, %d planner failures%n", total, total * configurations.size(), failures.size());
         failures.stream().limit(40).forEach(System.out::println);
         assertTrue(failures.isEmpty(), "Planner failed for " + failures.size() + " rails");
     }

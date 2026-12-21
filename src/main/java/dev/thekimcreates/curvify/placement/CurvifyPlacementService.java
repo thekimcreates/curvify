@@ -1,6 +1,7 @@
 package dev.thekimcreates.curvify.placement;
 
 import dev.thekimcreates.curvify.Curvify;
+import dev.thekimcreates.curvify.network.CurvifyNetworking;
 import dev.thekimcreates.curvify.state.CurvifyPlacementState;
 import dev.thekimcreates.curvify.state.PlacementRecord;
 import dev.thekimcreates.curvify.util.BlockStateUtil;
@@ -56,8 +57,10 @@ public final class CurvifyPlacementService {
         }
 
         findRail(world, railId, rail -> {
+            if (player.isDisconnected() || player.getServerWorld() != world || !canEdit(player)) return;
             try {
                 apply(world, player, railId, rail, config, platformBlock);
+                CurvifyNetworking.broadcast(world, railId);
                 player.sendMessage(Text.translatable("curvify.saved"), true);
             } catch (PlacementException exception) {
                 player.sendMessage(Text.literal(exception.getMessage()), true);
@@ -82,6 +85,10 @@ public final class CurvifyPlacementService {
         }
 
         final PlacementRecord record = recordOptional.get();
+        if (record.originalStates().keySet().stream().anyMatch(pos -> !world.canPlayerModifyAt(player, pos))) {
+            player.sendMessage(Text.translatable("curvify.protected"), true);
+            return;
+        }
         final Map<BlockPos, BlockState> rollback = snapshot(world, record.originalStates().keySet());
         try {
             for (Map.Entry<BlockPos, BlockState> entry : record.originalStates().entrySet()) {
@@ -90,13 +97,15 @@ public final class CurvifyPlacementService {
                     world.setBlockState(entry.getKey(), entry.getValue(), UPDATE_FLAGS);
                 }
             }
-            state.remove(railId);
             notifyNeighbors(world, record.originalStates().keySet());
-            player.sendMessage(Text.translatable("curvify.deleted"), true);
+            state.remove(railId);
         } catch (RuntimeException exception) {
             restoreSnapshot(world, rollback);
             reportFailure(player, "delete PSDs from rail " + railId, exception);
+            return;
         }
+        CurvifyNetworking.broadcast(world, railId);
+        player.sendMessage(Text.translatable("curvify.deleted"), true);
     }
 
     private static void apply(
@@ -116,7 +125,7 @@ public final class CurvifyPlacementService {
             affectedPositions.addAll(oldRecord.originalStates().keySet());
         }
 
-        preflight(world, player, newPositions, oldRecord);
+        preflight(world, player, newPositions, oldRecord, plan.platformPositions(), platformBlock);
         final Map<BlockPos, BlockState> rollback = snapshot(world, affectedPositions);
         final Map<BlockPos, BlockState> originals = new LinkedHashMap<>();
         for (BlockPos position : newPositions) {
@@ -139,16 +148,32 @@ public final class CurvifyPlacementService {
             }
 
             final Block topBlock = requireBlock(PSD_TOP_ID);
+            int cursor = 0;
             for (RailPlacementPlanner.SectionPlacement section : plan.sections()) {
                 final Block psdBlock = requireBlock(section.type().blockId());
                 for (int column = 0; column < section.bases().size(); column++) {
                     final BlockPos base = section.bases().get(column);
                     final String facing = section.facing().asString();
                     final String side = section.sideValue(column);
-                    final BlockState lower = configure(psdBlock.getDefaultState(), facing, "lower", side);
-                    final BlockState upper = configure(psdBlock.getDefaultState(), facing, "upper", side);
+                    final int step = section.facing().rotateYClockwise() == section.travelDirection() ? 1 : -1;
+                    final PsdType left = neighbor(plan, cursor - step), right = neighbor(plan, cursor + step);
+                    cursor++;
+                    BlockState model = psdBlock.getDefaultState();
+                    boolean end = section.type().kind() == PsdType.Kind.GLASS_END;
+                    if (end) {
+                        model = BlockStateUtil.with(model, "touching_left", touching(left));
+                        model = BlockStateUtil.with(model, "touching_right", touching(right));
+                    } else if (section.type().kind() == PsdType.Kind.DOOR) {
+                        PsdType outer = side.equals("left") ? left : right;
+                        model = BlockStateUtil.with(model, "end", Boolean.toString(outer != null && outer.kind() == PsdType.Kind.GLASS_END));
+                        model = BlockStateUtil.with(model, "unlocked", "true");
+                    }
+                    final BlockState lower = configure(model, facing, "lower", side);
+                    final BlockState upper = configure(model, facing, "upper", side);
+                    BlockState header = BlockStateUtil.with(topBlock.getDefaultState(), "air_left", Boolean.toString(end && left == null));
+                    header = BlockStateUtil.with(header, "air_right", Boolean.toString(end && right == null));
                     final BlockState top = BlockStateUtil.with(
-                            BlockStateUtil.with(topBlock.getDefaultState(), "facing", facing),
+                            BlockStateUtil.with(header, "facing", facing),
                             "side",
                             side
                     );
@@ -162,25 +187,36 @@ public final class CurvifyPlacementService {
                 }
             }
 
-            notifyNeighbors(world, newPositions);
-            storage.put(railId, new PlacementRecord(config, originals, expected));
+            notifyNeighbors(world, affectedPositions);
+            storage.put(railId, new PlacementRecord(config, originals, expected, plan.panels()));
         } catch (RuntimeException exception) {
             restoreSnapshot(world, rollback);
             throw exception;
         }
     }
 
+    private static PsdType neighbor(RailPlacementPlanner.Plan plan, int i) {
+        return i < 0 || i >= plan.panels().size() ? null : plan.panels().get(i).type();
+    }
+
+    private static String touching(PsdType neighbor) {
+        return neighbor == null ? "air" : neighbor.kind() == PsdType.Kind.DOOR ? "door" : "none";
+    }
+
     private static void preflight(
             ServerWorld world,
             ServerPlayerEntity player,
             Set<BlockPos> newPositions,
-            PlacementRecord oldRecord
+            PlacementRecord oldRecord,
+            Set<BlockPos> platformPositions,
+            Block platform
     ) {
         int blocked = 0;
 
         if (oldRecord != null) {
             for (Map.Entry<BlockPos, Identifier> entry : oldRecord.expectedBlocks().entrySet()) {
-                if (!entry.getValue().equals(blockId(world.getBlockState(entry.getKey())))) {
+                if (!world.canPlayerModifyAt(player, entry.getKey()) ||
+                        !entry.getValue().equals(blockId(world.getBlockState(entry.getKey())))) {
                     blocked++;
                 }
             }
@@ -196,6 +232,7 @@ public final class CurvifyPlacementService {
             }
 
             final BlockState existing = world.getBlockState(position);
+            if (platformPositions.contains(position) && existing.equals(platform.getDefaultState())) continue;
             if (world.getBlockEntity(position) != null || (!existing.isAir() && !existing.isReplaceable())) {
                 blocked++;
             }

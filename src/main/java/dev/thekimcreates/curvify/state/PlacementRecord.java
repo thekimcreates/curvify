@@ -1,5 +1,6 @@
 package dev.thekimcreates.curvify.state;
 
+import dev.thekimcreates.curvify.placement.Panel;
 import dev.thekimcreates.curvify.placement.PlacementConfig;
 import dev.thekimcreates.curvify.placement.PsdType;
 import net.minecraft.block.BlockState;
@@ -20,7 +21,8 @@ import java.util.Map;
 public record PlacementRecord(
         PlacementConfig config,
         Map<BlockPos, BlockState> originalStates,
-        Map<BlockPos, Identifier> expectedBlocks
+        Map<BlockPos, Identifier> expectedBlocks,
+        List<Panel> panels
 ) {
     private static final String CONFIG = "Config";
     private static final String PATTERN = "Pattern";
@@ -36,6 +38,7 @@ public record PlacementRecord(
     public PlacementRecord {
         originalStates = Map.copyOf(originalStates);
         expectedBlocks = Map.copyOf(expectedBlocks);
+        panels = List.copyOf(panels);
     }
 
     public NbtCompound toNbt() {
@@ -66,6 +69,7 @@ public record PlacementRecord(
             expectedNbt.add(entry);
         });
         root.put(EXPECTED, expectedNbt);
+        root.putByteArray("PanelsV1", PanelCodec.encode(panels));
         return root;
     }
 
@@ -100,6 +104,7 @@ public record PlacementRecord(
             expected.put(BlockPos.fromLong(entry.getLong(POS)), new Identifier(entry.getString(BLOCK)));
         }
 
-        return new PlacementRecord(config, originals, expected);
+        // Beta.2 records have no geometry. Save again to upgrade them without touching other rails.
+        return new PlacementRecord(config, originals, expected, PanelCodec.decode(root.getByteArray("PanelsV1")));
     }
 }

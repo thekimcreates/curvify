@@ -40,7 +40,24 @@ loom {
     }
 }
 
+// Opt-in, isolated integrated client test. Excluded from normal builds.
+if (project.hasProperty('curveTest')) {
+    if (project.hasProperty('testRenderMods')) {
+        dependencies {
+            modRuntimeOnly fileTree(dir: project.testRenderMods, include: ['sodium-fabric-*.jar', 'indium-*.jar'])
+        }
+    }
+    sourceSets.main.java.srcDir 'src/curveTest/java'
+    loom.runs.client.runDir 'build/curveTest'
+    processResources {
+        filesMatching('fabric.mod.json') {
+            filter { line -> line.replace('dev.thekimcreates.curvify.CurvifyClient"', 'dev.thekimcreates.curvify.CurvifyClient", "dev.thekimcreates.curvify.placement.CurveTest"') }
+        }
+    }
+}
+
 processResources {
+    inputs.property 'curveTest', project.hasProperty('curveTest')
     inputs.property 'version', project.version
 
     filesMatching('fabric.mod.json') {
@@ -55,6 +72,9 @@ tasks.withType(JavaCompile).configureEach {
 
 test {
     useJUnitPlatform()
+    if (System.getenv('CURVIFY_RAIL_DIRECTORY')) {
+        inputs.dir(System.getenv('CURVIFY_RAIL_DIRECTORY'))
+    }
 }
 
 java {
