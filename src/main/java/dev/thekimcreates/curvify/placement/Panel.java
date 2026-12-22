@@ -37,11 +37,21 @@ public record Panel(BlockPos base, PsdType type, Direction facing, Edge left, Ed
     }
 
     public double x(double along, double depth) {
-        return 0.5 + left.x + dx() * along + (left.nx + (right.nx - left.nx) * along) * depth;
+        double nx = left.nx + (right.nx - left.nx) * along;
+        double nz = left.nz + (right.nz - left.nz) * along;
+        return 0.5 + left.x + dx() * along + nx * depth / normalLength(nx, nz);
     }
 
     public double z(double along, double depth) {
-        return 0.5 + left.z + dz() * along + (left.nz + (right.nz - left.nz) * along) * depth;
+        double nx = left.nx + (right.nx - left.nx) * along;
+        double nz = left.nz + (right.nz - left.nz) * along;
+        return 0.5 + left.z + dz() * along + nz * depth / normalLength(nx, nz);
+    }
+
+    // A linear blend of two normals shortens on a bend. Use a unit normal
+    // so the lip and back stay one block apart, regardless of the grid anchor.
+    private static double normalLength(double nx, double nz) {
+        return Math.max(1e-9, Math.sqrt(nx * nx + nz * nz));
     }
 
     public record Edge(double x, double z, double nx, double nz) {

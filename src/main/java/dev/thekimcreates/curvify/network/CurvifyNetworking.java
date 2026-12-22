@@ -5,6 +5,9 @@ import dev.thekimcreates.curvify.placement.CurvifyPlacementService;
 import dev.thekimcreates.curvify.placement.PlacementConfig;
 import dev.thekimcreates.curvify.state.CurvifyPlacementState;
 import dev.thekimcreates.curvify.state.PanelCodec;
+import dev.thekimcreates.curvify.state.TrainStops;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -16,17 +19,27 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
 
 public final class CurvifyNetworking {
-    public static final Identifier REQUEST_CONFIG = id("request_config");
-    public static final Identifier CONFIG_SYNC = id("config_sync");
-    public static final Identifier SAVE = id("save");
+    public static final Identifier REQUEST_CONFIG = id("request_config_v4");
+    public static final Identifier CONFIG_SYNC = id("config_sync_v4");
+    public static final Identifier SAVE = id("save_v4");
     public static final Identifier DELETE = id("delete");
-    public static final Identifier PANELS = id("panels_v1");
+    public static final Identifier PANELS = id("panels_v2");
+    public static final Identifier DOOR = id("door_v1");
     private static final int MAX_RAIL_ID_LENGTH = 128;
 
     private CurvifyNetworking() {
     }
 
     public static void registerServerReceivers() {
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> TrainStops.clear());
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTicks() % 40 == 0) TrainStops.expire();
+        });
+        ServerPlayNetworking.registerGlobalReceiver(DOOR, (server, player, handler, buffer, sender) -> {
+            var pos = buffer.readBlockPos();
+            int step = buffer.readUnsignedByte();
+            server.execute(() -> TrainStops.receive(player, pos, step));
+        });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> syncWorld(handler.player));
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) -> syncWorld(player));
         ServerPlayerEvents.AFTER_RESPAWN.register((previous, player, alive) -> syncWorld(player));
@@ -54,23 +67,25 @@ public final class CurvifyNetworking {
     }
 
     private static void syncWorld(ServerPlayerEntity player) {
-        sendPanels(player, "", new byte[0]);
+        sendPanels(player, "", new byte[0], PlacementConfig.DEFAULT.platformBlockItemId());
         CurvifyPlacementState.get(player.getServerWorld()).forEach((id, record) -> {
-            if (!record.panels().isEmpty()) sendPanels(player, id, PanelCodec.encode(record.panels()));
+            if (!record.panels().isEmpty()) sendPanels(player, id, PanelCodec.encode(record.panels()), record.config().platformBlockItemId());
         });
     }
 
     public static void broadcast(ServerWorld world, String railId) {
-        byte[] data = CurvifyPlacementState.get(world).get(railId)
-                .map(record -> PanelCodec.encode(record.panels())).orElseGet(() -> new byte[0]);
-        world.getPlayers().forEach(player -> sendPanels(player, railId, data));
+        var record = CurvifyPlacementState.get(world).get(railId);
+        byte[] data = record.map(value -> PanelCodec.encode(value.panels())).orElseGet(() -> new byte[0]);
+        Identifier edge = record.map(value -> value.config().platformBlockItemId()).orElse(PlacementConfig.DEFAULT.platformBlockItemId());
+        world.getPlayers().forEach(player -> sendPanels(player, railId, data, edge));
     }
 
-    private static void sendPanels(ServerPlayerEntity player, String railId, byte[] panels) {
+    private static void sendPanels(ServerPlayerEntity player, String railId, byte[] panels, Identifier edge) {
         PacketByteBuf buffer = PacketByteBufs.create();
         buffer.writeIdentifier(player.getServerWorld().getRegistryKey().getValue());
         buffer.writeString(railId);
         buffer.writeByteArray(panels);
+        buffer.writeIdentifier(edge);
         ServerPlayNetworking.send(player, PANELS, buffer);
     }
 

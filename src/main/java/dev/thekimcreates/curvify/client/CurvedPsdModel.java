@@ -23,32 +23,38 @@ public final class CurvedPsdModel extends ForwardingBakedModel {
 
     public static void register() {
         ModelLoadingPlugin.register(context -> context.modifyModelAfterBake().register((model, bake) -> {
-            if (model != null && bake.id() instanceof ModelIdentifier id && id.getNamespace().equals("mtr")
-                    && MODELS.contains(id.getPath()) && !id.getVariant().equals("inventory")) {
-                return new CurvedPsdModel(model);
+            if (model != null && bake.id() instanceof ModelIdentifier id && !id.getVariant().equals("inventory")) {
+                var block = net.minecraft.registry.Registries.BLOCK.get(new net.minecraft.util.Identifier(id.getNamespace(), id.getPath()));
+                if (id.getNamespace().equals("mtr") && MODELS.contains(id.getPath())) return new CurvedPsdModel(model, null);
+                if (!block.getDefaultState().isAir() && !block.getDefaultState().hasBlockEntity()) {
+                    return new CurvedPsdModel(model, block);
+                }
             }
             return model;
         }));
     }
 
-    private CurvedPsdModel(BakedModel model) {
+    private final net.minecraft.block.Block platform;
+
+    private CurvedPsdModel(BakedModel model, net.minecraft.block.Block platform) {
         wrapped = model;
+        this.platform = platform;
     }
 
     @Override
     public boolean isVanillaAdapter() {
-        return false;
+        return platform != null && !PanelIndex.CLIENT.isEdgeMaterial(platform) && super.isVanillaAdapter();
     }
 
     @Override
     public void emitBlockQuads(BlockRenderView view, BlockState state, BlockPos pos,
                                Supplier<Random> random, RenderContext context) {
-        Panel panel = PanelIndex.CLIENT.panel(pos, state);
-        if (panel == null) {
+        PanelIndex.Entry entry = PanelIndex.CLIENT.find(pos, state);
+        if (entry == null) {
             super.emitBlockQuads(view, state, pos, random, context);
             return;
         }
-        context.pushTransform(quad -> bend(quad, panel));
+        context.pushTransform(quad -> bend(quad, entry, platform != null));
         try {
             super.emitBlockQuads(view, state, pos, random, context);
         } finally {
@@ -56,12 +62,16 @@ public final class CurvedPsdModel extends ForwardingBakedModel {
         }
     }
 
-    static boolean bend(MutableQuadView quad, Panel panel) {
+    static boolean bend(MutableQuadView quad, PanelIndex.Entry entry, boolean edge) {
+        Panel panel = entry.panel;
         quad.cullFace(null).nominalFace(null);
         for (int i = 0; i < 4; i++) {
             double u = panel.across(quad.x(i), quad.z(i));
             double depth = panel.depth(quad.x(i), quad.z(i));
-            quad.pos(i, (float) panel.x(u, depth), quad.y(i), (float) panel.z(u, depth));
+            float y = quad.y(i);
+            // Avoid coplanar flickering where the curved strip crosses the square floor.
+            if (edge && y >= 1) y += 0.0008f;
+            quad.pos(i, (float) panel.x(u, depth), y, (float) panel.z(u, depth));
         }
         var normal = quad.faceNormal();
         for (int i = 0; i < 4; i++) quad.normal(i, normal.x(), normal.y(), normal.z());

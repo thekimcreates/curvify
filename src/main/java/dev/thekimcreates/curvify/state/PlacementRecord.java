@@ -2,6 +2,7 @@ package dev.thekimcreates.curvify.state;
 
 import dev.thekimcreates.curvify.placement.Panel;
 import dev.thekimcreates.curvify.placement.PlacementConfig;
+import dev.thekimcreates.curvify.placement.PlatformOffset;
 import dev.thekimcreates.curvify.placement.PsdType;
 import net.minecraft.block.BlockState;
 import net.minecraft.nbt.NbtCompound;
@@ -29,6 +30,9 @@ public record PlacementRecord(
     private static final String PLATFORM = "Platform";
     private static final String START_FAR = "StartFar";
     private static final String LEFT_SIDE = "LeftSide";
+    private static final String START_CAPS = "StartCaps";
+    private static final String END_CAPS = "EndCaps";
+    private static final String OFFSET_X = "OffsetX", OFFSET_Y = "OffsetY", OFFSET_Z = "OffsetZ";
     private static final String ORIGINALS = "Originals";
     private static final String EXPECTED = "Expected";
     private static final String POS = "Pos";
@@ -44,12 +48,15 @@ public record PlacementRecord(
     public NbtCompound toNbt() {
         final NbtCompound root = new NbtCompound();
         final NbtCompound configNbt = new NbtCompound();
-        final NbtList patternNbt = new NbtList();
-        config.pattern().forEach(type -> patternNbt.add(NbtString.of(type.itemId().toString())));
-        configNbt.put(PATTERN, patternNbt);
+        configNbt.put(PATTERN, writeSlots(config.pattern()));
         configNbt.putString(PLATFORM, config.platformBlockItemId().toString());
         configNbt.putBoolean(START_FAR, config.startFar());
         configNbt.putBoolean(LEFT_SIDE, config.leftSide());
+        configNbt.put(START_CAPS, writeSlots(config.startCaps()));
+        configNbt.put(END_CAPS, writeSlots(config.endCaps()));
+        configNbt.putDouble(OFFSET_X, config.offset().x());
+        configNbt.putInt(OFFSET_Y, config.offset().y());
+        configNbt.putDouble(OFFSET_Z, config.offset().z());
         root.put(CONFIG, configNbt);
 
         final NbtList originalsNbt = new NbtList();
@@ -75,16 +82,15 @@ public record PlacementRecord(
 
     public static PlacementRecord fromNbt(NbtCompound root) {
         final NbtCompound configNbt = root.getCompound(CONFIG);
-        final NbtList patternNbt = configNbt.getList(PATTERN, NbtElement.STRING_TYPE);
-        final List<PsdType> pattern = new ArrayList<>();
-        for (int index = 0; index < patternNbt.size(); index++) {
-            PsdType.fromItemId(new Identifier(patternNbt.getString(index))).ifPresent(pattern::add);
-        }
+        final List<PsdType> pattern = readSlots(configNbt, PATTERN, PlacementConfig.MAX_PATTERN_SLOTS);
         final PlacementConfig config = new PlacementConfig(
                 pattern.isEmpty() ? PlacementConfig.DEFAULT.pattern() : pattern,
                 new Identifier(configNbt.getString(PLATFORM)),
                 configNbt.getBoolean(START_FAR),
-                configNbt.getBoolean(LEFT_SIDE)
+                configNbt.getBoolean(LEFT_SIDE),
+                readCaps(configNbt, START_CAPS, "StartCap"),
+                readCaps(configNbt, END_CAPS, "EndCap"),
+                new PlatformOffset(configNbt.getDouble(OFFSET_X), configNbt.getInt(OFFSET_Y), configNbt.getDouble(OFFSET_Z))
         );
 
         final Map<BlockPos, BlockState> originals = new LinkedHashMap<>();
@@ -104,7 +110,28 @@ public record PlacementRecord(
             expected.put(BlockPos.fromLong(entry.getLong(POS)), new Identifier(entry.getString(BLOCK)));
         }
 
-        // Beta.2 records have no geometry. Save again to upgrade them without touching other rails.
+        // Older records may have no geometry. Save again to upgrade only that rail.
         return new PlacementRecord(config, originals, expected, PanelCodec.decode(root.getByteArray("PanelsV1")));
+    }
+
+    private static NbtList writeSlots(List<PsdType> slots) {
+        NbtList result = new NbtList();
+        slots.forEach(type -> result.add(NbtString.of(type.itemId().toString())));
+        return result;
+    }
+
+    private static List<PsdType> readSlots(NbtCompound config, String key, int limit) {
+        NbtList entries = config.getList(key, NbtElement.STRING_TYPE);
+        List<PsdType> slots = new ArrayList<>();
+        for (int i = 0; i < Math.min(limit, entries.size()); i++) {
+            PsdType.fromItemId(Identifier.tryParse(entries.getString(i))).ifPresent(slots::add);
+        }
+        return slots;
+    }
+
+    private static List<PsdType> readCaps(NbtCompound config, String key, String legacy) {
+        if (config.contains(key, NbtElement.LIST_TYPE)) return readSlots(config, key, PlacementConfig.MAX_CAP_SLOTS);
+        // The original single-slot build saved one optional item ID per end.
+        return PsdType.fromItemId(Identifier.tryParse(config.getString(legacy))).stream().toList();
     }
 }

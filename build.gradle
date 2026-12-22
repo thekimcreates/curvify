@@ -10,6 +10,10 @@ base {
     archivesName = project.archives_base_name
 }
 
+tasks.withType(AbstractArchiveTask).configureEach {
+    archiveVersion = "v${project.version}-Final+${project.minecraft_version}-Offsets"
+}
+
 repositories {
     mavenCentral()
     maven { url = 'https://maven.ziyuesinicization.site/releases/' }
@@ -49,6 +53,8 @@ if (project.hasProperty('curveTest')) {
     }
     sourceSets.main.java.srcDir 'src/curveTest/java'
     loom.runs.client.runDir 'build/curveTest'
+    if (project.hasProperty('straightTest')) loom.runs.client.property 'curvify.straightTest', 'true'
+    if (project.hasProperty('mTrain')) loom.runs.client.property 'curvify.mTrain', 'true'
     processResources {
         filesMatching('fabric.mod.json') {
             filter { line -> line.replace('dev.thekimcreates.curvify.CurvifyClient"', 'dev.thekimcreates.curvify.CurvifyClient", "dev.thekimcreates.curvify.placement.CurveTest"') }

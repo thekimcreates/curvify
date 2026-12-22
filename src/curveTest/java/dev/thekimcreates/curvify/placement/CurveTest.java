@@ -10,12 +10,18 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
 import org.mtr.mod.block.BlockPSDAPGDoorBase;
 import org.mtr.mod.client.MinecraftClientData;
 import org.mtr.mod.screen.RailModifierScreen;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.resource.DataConfiguration;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.shape.VoxelShapes;
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.world.*;
 import net.minecraft.world.gen.GeneratorOptions;
 import net.minecraft.world.gen.WorldPresets;
@@ -34,19 +40,30 @@ import java.util.UUID;
 
 /** Development-only end-to-end test in a disposable, newly generated flat world. */
 public final class CurveTest implements ClientModInitializer {
+    private final boolean straight = Boolean.getBoolean("curvify.straightTest");
     private final Rail rail = Rail.newPlatformRail(new Position(0, 74, 0), Angle.E,
-            new Position(16, 74, 16), Angle.N, Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(List.of("default")), TransportMode.TRAIN);
+            straight ? new Position(25, 74, 0) : new Position(16, 74, 16), straight ? Angle.W : Angle.N,
+            Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(List.of("default")), TransportMode.TRAIN);
     private final String id = rail.getHexId();
-    private final PlacementConfig config = PlacementConfig.DEFAULT;
+    private final PlacementConfig config = new PlacementConfig(PlacementConfig.DEFAULT.pattern(),
+            PlacementConfig.DEFAULT.platformBlockItemId(), false, false,
+            List.of(PsdType.GLASS_END_1, PsdType.GLASS_1, PsdType.GLASS_2),
+            List.of(PsdType.GLASS_2, PsdType.GLASS_1, PsdType.GLASS_END_2));
     private final RailPlacementPlanner.Plan plan = RailPlacementPlanner.create(rail, config);
-    private final PlacementConfig flipped = new PlacementConfig(List.of(PsdType.DOOR_2, PsdType.GLASS_2, PsdType.GLASS_END_2),
-            config.platformBlockItemId(), true, true);
+    private final PlacementConfig flipped = new PlacementConfig(List.of(PsdType.DOOR_2, PsdType.GLASS_2),
+            new net.minecraft.util.Identifier("minecraft:smooth_stone_slab"), true, true,
+            List.of(PsdType.GLASS_END_2, PsdType.GLASS_2), List.of(PsdType.GLASS_1, PsdType.GLASS_END_1),
+            new PlatformOffset(-1.25, 1, 0.5));
     private final RailPlacementPlanner.Plan other = RailPlacementPlanner.create(rail, flipped);
     private final String worldName = "CurveTest-" + UUID.randomUUID();
     private boolean started;
     private boolean rejoining;
     private int tick;
     private int age;
+    private TestTrain train;
+    private int trainTick;
+    private int opened;
+    private boolean partial;
 
     @Override
     public void onInitializeClient() {
@@ -88,12 +105,11 @@ public final class CurveTest implements ClientModInitializer {
                     for (int z = -16; z <= 32; z++) {
                         double radius = Math.hypot(x, z - 16);
                         world.setBlockState(new BlockPos(x, 73, z), Blocks.POLISHED_DEEPSLATE.getDefaultState());
-                        if (radius <= 14 && !plan.platformPositions().contains(new BlockPos(x, 74, z))) {
+                        if ((straight ? z >= 3 && z < 16 : radius <= 14) && !plan.platformPositions().contains(new BlockPos(x, 74, z))) {
                             world.setBlockState(new BlockPos(x, 74, z), (radius > 11 && radius < 12 ? Blocks.YELLOW_CONCRETE : Blocks.SMOOTH_STONE).getDefaultState());
                         }
                     }
                 }
-                plan.platformPositions().forEach(pos -> world.setBlockState(pos, Blocks.SMOOTH_STONE.getDefaultState()));
                 Init.sendMessageC2S(OperationProcessor.UPDATE_DATA, new org.mtr.mapping.holder.MinecraftServer(server),
                         new org.mtr.mapping.holder.World(world), new UpdateDataRequest((Data) null).addRail(rail),
                         null, UpdateDataResponse.class);
@@ -109,42 +125,162 @@ public final class CurveTest implements ClientModInitializer {
             client.setScreen(new RailModifierScreen(id));
         }
         if (tick == 45) click(client, "PSD Properties");
+        if (tick == 54) {
+            var screen = client.currentScreen;
+            int left = (screen.width - 320) / 2, top = (screen.height - 240) / 2;
+            checkResults(client, "", 6);
+            checkResults(client, "Platform Screen Doors", 6);
+            checkResults(client, "mtr psd", 6);
+            checkResults(client, "Door Section", 2);
+            checkResults(client, "Glass", 4);
+            checkResults(client, "glass end section 2", 1);
+            checkResults(client, "Stone", 0);
+            checkResults(client, "mtr:psd_glass", 0);
+            checkResults(client, "Glass End", 2);
+            Curvify.LOGGER.info("CurveTest PSD-only item name, section and style search PASS");
+            var fields = offsets(client);
+            fields.get(2).setText("-2");
+            if (screen.children().stream().anyMatch(c -> c instanceof ButtonWidget b && b.active && b.getMessage().getString().equals("Save")))
+                throw new AssertionError("Invalid Z allowed");
+            click(client, "Reset");
+            if (fields.stream().anyMatch(f -> !f.getText().equals("0"))) throw new AssertionError("Reset failed");
+            drag(client, 150, 99, 15);
+            screen.mouseClicked(left + 15, top + 144, 1);
+            drag(client, 170, 99, 15);
+            drag(client, 150, 99, 305);
+            drag(client, 15, 144, 305);
+            search(client, "");
+            drag(client, 150, 99, 35);
+            drag(client, 170, 99, 55);
+            drag(client, 170, 99, 265);
+            drag(client, 150, 99, 285);
+            // The material picker is separate and must not change the PSD palette.
+            click(client, "Platform Block");
+            search(client, "Smooth Stone Slab");
+            click(client, "Cancel");
+            search(client, "");
+            // A PSD dragged onto the platform preview must leave both intact.
+            screen.mouseClicked(left + 35, top + 144, 0);
+            screen.mouseReleased(left + 120, top + 161, 0);
+        }
         if (tick == 60) {
+            try (var picture = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
+                picture.writeTo(Path.of("end-slots.png"));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
             click(client, "Save");
             client.setScreen(null);
         }
-        if (tick == 125 || tick == 165 || tick == 185 || tick == 235 || tick == 280) {
-            check(client, tick == 235 ? other : plan);
+        if (tick == 125 || tick == 165 || (tick == 185 && trainTick == 115) || tick == 235 || tick == 280) {
+            check(client, tick >= 235 ? other : plan);
+            if (tick == 235) {
+                for (Panel panel : other.panels()) {
+                    var pos = panel.base().down();
+                    if (client.world.getBlockState(pos).getCollisionShape(client.world, pos).getBoundingBox().maxY != 0.5)
+                        throw new AssertionError("Slab collision height changed at " + pos);
+                }
+            }
             try (var picture = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
                 picture.writeTo(Path.of("curve-" + tick + ".png"));
             } catch (Exception e) {
                 throw new AssertionError(e);
             }
-            if (tick == 125) server.execute(() -> {
+            if (tick == 125) server.submit(() -> {
                 var world = server.getOverworld();
                 var record = CurvifyPlacementState.get(world).get(id).orElseThrow();
-                if (PlacementRecord.fromNbt(record.toNbt()).panels().size() != plan.panels().size()) {
+                var restored = PlacementRecord.fromNbt(record.toNbt());
+                if (!config.equals(restored.config()) || restored.panels().size() != plan.panels().size()) {
                     throw new AssertionError("Persistence failure");
                 }
-                world.getPlayers().get(0).teleport(world, 1, 76.3, 8, -104, 9);
-            });
+                var legacy = record.toNbt();
+                for (var axis : List.of("X", "Y", "Z")) legacy.getCompound("Config").remove("Offset" + axis);
+                legacy.getCompound("Config").remove("StartCaps");
+                legacy.getCompound("Config").remove("EndCaps");
+                if (!PlacementRecord.fromNbt(legacy).config().equals(PlacementConfig.DEFAULT))
+                    throw new AssertionError("Old save changed");
+                legacy.getCompound("Config").putString("StartCap", PsdType.GLASS_END_2.itemId().toString());
+                legacy.getCompound("Config").putString("EndCap", PsdType.GLASS_END_1.itemId().toString());
+                var migrated = PlacementRecord.fromNbt(legacy).config();
+                if (!migrated.startCaps().equals(List.of(PsdType.GLASS_END_2)) ||
+                        !migrated.endCaps().equals(List.of(PsdType.GLASS_END_1)))
+                    throw new AssertionError("Lost legacy single-slot end sections");
+                Curvify.LOGGER.info("CurveTest end slots PASS: {}", restored.config());
+                world.getPlayers().get(0).teleport(world, 1, 76.3, 8, straight ? -125 : -104, 9);
+            }).join();
         }
-        if (tick >= 166 && tick < 185) {
+        if (tick == 166) train = new TestTrain(rail, Path.of(worldName), straight);
+        if (tick == 185) {
+            boolean departed = train.step();
+            int count = 0;
+            Set<BlockPos> fullyOpen = new HashSet<>();
             for (Panel panel : plan.panels()) {
                 if (client.world.getBlockEntity(panel.base()) instanceof BlockPSDAPGDoorBase.BlockEntityBase door) {
-                    door.setDoorValue(0.7);
-                    if (!client.world.getBlockState(panel.base()).getCollisionShape(client.world, panel.base()).isEmpty())
-                        throw new AssertionError("Open door has collision");
+                    double value = door.getDoorValue();
+                    if (value >= 1) {
+                        count++;
+                        fullyOpen.add(panel.base());
+                    }
+                    if (train.isMoving() && value > 0) throw new AssertionError("Moving train opened a PSD");
+                    if (value > 0.35 && value < 0.65) {
+                        var state = client.world.getBlockState(panel.base());
+                        var closed = state.getOutlineShape(client.world, panel.base()).getBoundingBox();
+                        var moving = state.getCollisionShape(client.world, panel.base()).getBoundingBox();
+                        if (!(moving.getAverageSideLength() < closed.getAverageSideLength())) throw new AssertionError("Door didn't retract");
+                        partial = true;
+                    }
                 }
             }
+            if (trainTick == 1 || trainTick == 115 || departed) {
+                if (trainTick == 115 && count == 0) throw new AssertionError("No fully open doors at dwell");
+                checkPhysics(client.world, fullyOpen);
+                server.submit(() -> checkPhysics(server.getOverworld(), fullyOpen)).join();
+                Curvify.LOGGER.info("CurveTest collision PASS on client and server: open halves {}", fullyOpen);
+            }
+            opened = Math.max(opened, count);
+            if (++trainTick % 20 == 1) Curvify.LOGGER.info("CurveTest {} {} PSDs={}", TestTrain.CAR, train.status(), count);
+            if (trainTick > 380) throw new AssertionError("No departure: " + train.status());
+            if (!departed) tick--;
+            else if (opened == 0 || !partial || count > 0) throw new AssertionError("Doors did not cycle, max=" + opened);
         }
         if (tick == 190) {
-            CurvifyClientNetworking.save(id, flipped);
+            client.setScreen(new RailModifierScreen(id));
+        }
+        if (tick == 193) click(client, "PSD Properties");
+        if (tick == 204) {
+            var screen = client.currentScreen;
+            int left = (screen.width - 320) / 2, top = (screen.height - 240) / 2;
+            click(client, "Front/Back Flip");
+            click(client, "Left/Right Flip");
+            drag(client, 15, 144, 305);
+            for (int x : new int[]{35, 100, 120, 265}) screen.mouseClicked(left + x, top + 144, 1);
+            drag(client, 130, 99, 80);
+            drag(client, 170, 99, 140);
+            var fields = offsets(client);
+            fields.get(0).setText("-1.25");
+            fields.get(1).setText("1");
+            fields.get(2).setText("0.5");
+        }
+        if (tick == 207) {
+            try (var picture = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
+                picture.writeTo(Path.of("offset-menu.png"));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            click(client, "Platform Block");
+            search(client, "Smooth Stone Slab");
+        }
+        if (tick == 208) {
+            var picker = client.currentScreen;
+            picker.mouseClicked((picker.width - 280) / 2 + 10, (picker.height - 230) / 2 + 62, 0);
+            click(client, "Save");
+            client.setScreen(null);
             server.execute(() -> server.getOverworld().getPlayers().get(0).teleport(server.getOverworld(), 1, 93, 16, -135, 55));
         }
+        if (tick == 234 && !flipped.equals(server.submit(() -> CurvifyPlacementService.getConfig(server.getOverworld(), id)).join()))
+            throw new AssertionError("Picker selection, compacted slots or flip lost");
         if (tick == 240) {
-            CurvifyClientNetworking.save(id, config);
-            server.execute(() -> server.getOverworld().getPlayers().get(0).teleport(server.getOverworld(), 19, 82, 15, 137, 26));
+            server.execute(() -> server.getOverworld().getPlayers().get(0).teleport(server.getOverworld(), 4, 96, 11, -135, 70));
         }
         if (tick == 285) {
             rejoining = true;
@@ -154,14 +290,29 @@ public final class CurveTest implements ClientModInitializer {
             return;
         }
         if (tick == 350) {
-            check(client, plan);
-            for (Panel panel : plan.panels()) {
+            check(client, other);
+            if (!flipped.equals(server.submit(() -> CurvifyPlacementService.getConfig(server.getOverworld(), id)).join()))
+                throw new AssertionError("Lost offsets or end slots on reload");
+            for (Panel panel : other.panels()) {
                 var state = client.world.getBlockState(panel.base());
                 if (state.getCollisionShape(client.world, panel.base()).isEmpty()) {
                     throw new AssertionError("Closed panel has no collision");
                 }
             }
-            Curvify.LOGGER.info("CurveTest reloaded saved panels");
+            Curvify.LOGGER.info("CurveTest reloaded saved panels and offsets {}", flipped.offset());
+            client.setScreen(new RailModifierScreen(id));
+        }
+        if (tick == 353) click(client, "PSD Properties");
+        if (tick == 362) {
+            if (!offsets(client).stream().map(TextFieldWidget::getText).toList().equals(List.of("-1.25", "1", "0.5")))
+                throw new AssertionError("Reloaded offset fields mismatch");
+            click(client, "Reset");
+            click(client, "Cancel");
+            client.setScreen(null);
+        }
+        if (tick == 368) {
+            if (!flipped.equals(server.submit(() -> CurvifyPlacementService.getConfig(server.getOverworld(), id)).join()))
+                throw new AssertionError("Cancel changed offsets");
             CurvifyClientNetworking.delete(id);
         }
         if (tick == 390) {
@@ -169,13 +320,80 @@ public final class CurveTest implements ClientModInitializer {
             positions.addAll(other.allPositions());
             for (BlockPos pos : positions) {
                 var state = client.world.getBlockState(pos);
-                if (plan.platformPositions().contains(pos) ? !state.isOf(Blocks.SMOOTH_STONE) : !state.isAir()) {
+                if (!state.isAir()) {
                     throw new AssertionError("Delete failed at " + pos);
                 }
             }
             Curvify.LOGGER.info("CurveTest PASS: MTR rail, menu, sync, flipped layout, open/closed collision, reload and delete");
             client.scheduleStop();
         }
+    }
+
+    private void checkPhysics(World world, Set<BlockPos> open) {
+        for (Panel panel : plan.panels()) {
+            BlockPos base = panel.base();
+            String label = (world.isClient ? "client " : "server ") + base;
+            for (int i = -1; i <= 2; i++) {
+                var pos = base.up(i);
+                var shape = world.getBlockState(pos).getCollisionShape(world, pos);
+                boolean expectEmpty = (i == 0 || i == 1) && open.contains(base);
+                if (shape.isEmpty() != expectEmpty) throw new AssertionError("Wrong collision " + label + " layer=" + i + " expected empty=" + expectEmpty);
+                if (i >= 0 && panel.type().kind() == PsdType.Kind.GLASS_END) checkWing(plan, panel, shape);
+                if (i == -1) {
+                    if (shape == VoxelShapes.fullCube()) throw new AssertionError("Unbent edge " + label);
+                    boolean lip = false, solidUnderLip = false;
+                    for (var b : shape.getBoundingBoxes()) {
+                        lip |= b.contains(panel.x(0.5, 0.04), 0.92, panel.z(0.5, 0.04));
+                        solidUnderLip |= b.contains(panel.x(0.5, 0.04), 0.4, panel.z(0.5, 0.04));
+                    }
+                    if (!lip || solidUnderLip) throw new AssertionError("Wrong recess " + label);
+                    for (double u : new double[]{0.2, 0.5, 0.8}) {
+                        for (var box : shape.getBoundingBoxes()) {
+                            if (box.contains(panel.x(u, -0.985), 0.92, panel.z(u, -0.985)))
+                                throw new AssertionError("Platform collision extends too far at " + label);
+                        }
+                    }
+                }
+            }
+            for (double u : new double[]{0.08, 0.5, 0.92}) {
+                Vec3d point = new Vec3d(base.getX() + panel.x(u, -0.35), base.getY(), base.getZ() + panel.z(u, -0.35));
+                if (world.isSpaceEmpty(null, Box.of(point, 0.3, 0.05, 0.3))) throw new AssertionError("Floor gap " + label);
+            }
+            Vec3d centre = new Vec3d(base.getX() + panel.x(0.5, 0), base.getY() + 0.91, base.getZ() + panel.z(0.5, 0));
+            if (world.isSpaceEmpty(null, Box.of(centre, 0.6, 1.8, 0.6)) != open.contains(base)) {
+                throw new AssertionError("Player passage mismatch " + label);
+            }
+        }
+    }
+
+    private static void checkResults(MinecraftClient client, String query, int expected) {
+        search(client, query);
+        var screen = client.currentScreen;
+        int left = (screen.width - 320) / 2, y = (screen.height - 240) / 2 + 99;
+        // Probe the actual clickable row, dropping back outside editable slots.
+        int count = 0;
+        for (int x = left + 5; x < left + 320; x += 20) {
+            if (screen.mouseClicked(x, y, 0)) count++;
+            screen.mouseReleased(x, y, 0);
+        }
+        if (count != expected) throw new AssertionError(query + ": expected " + expected + " PSDs, found " + count);
+    }
+
+    private static List<TextFieldWidget> offsets(MinecraftClient client) {
+        return client.currentScreen.children().stream().filter(TextFieldWidget.class::isInstance)
+                .map(TextFieldWidget.class::cast).skip(1).toList();
+    }
+
+    private static void search(MinecraftClient client, String query) {
+        client.currentScreen.children().stream().filter(TextFieldWidget.class::isInstance)
+                .map(TextFieldWidget.class::cast).findFirst().orElseThrow().setText(query);
+    }
+
+    private static void drag(MinecraftClient client, int fromX, int fromY, int toX) {
+        var screen = client.currentScreen;
+        int left = (screen.width - 320) / 2, top = (screen.height - 240) / 2;
+        screen.mouseClicked(left + fromX, top + fromY, 0);
+        screen.mouseReleased(left + toX, top + 144, 0);
     }
 
     private static void click(MinecraftClient client, String label) {
@@ -188,13 +406,28 @@ public final class CurveTest implements ClientModInitializer {
         }
     }
 
+    private static void checkWing(RailPlacementPlanner.Plan plan, Panel panel, net.minecraft.util.shape.VoxelShape shape) {
+        boolean start = panel == plan.panels().get(0);
+        var section = plan.sections().get(start ? 0 : plan.sections().size() - 1);
+        boolean left = start == (section.travelDirection() == panel.facing().rotateYClockwise());
+        double u = left ? 0.15625 : 0.84375;
+        double x = panel.x(u, -0.71875), z = panel.z(u, -0.71875);
+        if (shape.getBoundingBoxes().stream().noneMatch(box -> box.contains(x, 0.5, z)))
+            throw new AssertionError("Missing angled glass at " + panel.base());
+        if (shape.getBoundingBoxes().stream().anyMatch(box -> box.contains(panel.x(1 - u, -0.71875), 0.5, panel.z(1 - u, -0.71875))))
+            throw new AssertionError("Invisible wall at " + panel.base());
+    }
+
     private static void check(MinecraftClient client, RailPlacementPlanner.Plan plan) {
         for (Panel panel : plan.panels()) {
-            for (int i = 0; i < 3; i++) {
+            for (int i = -1; i < 3; i++) {
                 var pos = panel.base().up(i);
                 var state = client.world.getBlockState(pos);
-                if (PanelIndex.CLIENT.panel(pos, state) == null) throw new AssertionError("Missing PSD " + state + " at " + pos);
-                if (panel.type().kind() != PsdType.Kind.GLASS_END && state.getOutlineShape(client.world, pos) != PanelIndex.CLIENT.shape(pos, state)) {
+                Panel actual = PanelIndex.CLIENT.panel(pos, state);
+                if (actual == null || actual.type() != panel.type()) throw new AssertionError("Wrong PSD " + state + " at " + pos);
+                if (panel.type().kind() == PsdType.Kind.GLASS_END && i >= 0)
+                    checkWing(plan, panel, state.getCollisionShape(client.world, pos));
+                if (state.getOutlineShape(client.world, pos) != PanelIndex.CLIENT.shape(pos, state)) {
                     throw new AssertionError("Missing shape " + pos);
                 }
             }

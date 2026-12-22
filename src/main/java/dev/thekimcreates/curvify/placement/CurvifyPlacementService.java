@@ -62,7 +62,7 @@ public final class CurvifyPlacementService {
                 apply(world, player, railId, rail, config, platformBlock);
                 CurvifyNetworking.broadcast(world, railId);
                 player.sendMessage(Text.translatable("curvify.saved"), true);
-            } catch (PlacementException exception) {
+            } catch (PlacementException | RailPlacementPlanner.FoldedPlatformException exception) {
                 player.sendMessage(Text.literal(exception.getMessage()), true);
             } catch (RuntimeException exception) {
                 reportFailure(player, "place PSDs on rail " + railId, exception);
@@ -142,9 +142,15 @@ public final class CurvifyPlacementService {
 
             final Map<BlockPos, Identifier> expected = new LinkedHashMap<>();
             final BlockState platformState = platformBlock.getDefaultState();
-            for (BlockPos position : plan.platformPositions()) {
-                setChecked(world, position, platformState);
-                expected.put(position, blockId(platformState));
+            for (Panel panel : plan.panels()) {
+                BlockPos position = panel.base().down();
+                BlockState edge = platformState;
+                if (platformBlock instanceof org.mtr.mod.block.BlockPlatform) {
+                    edge = BlockStateUtil.with(edge, "facing", panel.facing().asString());
+                    edge = BlockStateUtil.with(edge, "door_type", "psd");
+                }
+                setChecked(world, position, edge);
+                expected.put(position, blockId(edge));
             }
 
             final Block topBlock = requireBlock(PSD_TOP_ID);
@@ -232,7 +238,7 @@ public final class CurvifyPlacementService {
             }
 
             final BlockState existing = world.getBlockState(position);
-            if (platformPositions.contains(position) && existing.equals(platform.getDefaultState())) continue;
+            if (platformPositions.contains(position) && existing.isOf(platform) && !existing.hasBlockEntity()) continue;
             if (world.getBlockEntity(position) != null || (!existing.isAir() && !existing.isReplaceable())) {
                 blocked++;
             }

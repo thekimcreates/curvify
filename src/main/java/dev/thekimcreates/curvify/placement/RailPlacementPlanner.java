@@ -17,51 +17,73 @@ public final class RailPlacementPlanner {
 
     private RailPlacementPlanner() {}
 
+    public static final class FoldedPlatformException extends IllegalArgumentException {
+        private FoldedPlatformException() {
+            super("Platform folds across this bend. Reduce Z or flip sides.");
+        }
+    }
+
     public static Plan create(Rail rail, PlacementConfig config) {
         OffsetCurve curve = new OffsetCurve(rail, config);
         boolean right = rightSideOfTraversal(config.leftSide(), config.startFar());
         double length = curve.length();
         if (Math.abs(length - Math.rint(length)) < 1e-7 && length > 0.5) length = Math.rint(length);
         PatternMath.Coverage coverage = PatternMath.coverage(length, config.patternWidth());
-        if (coverage.placedColumns() > MAX_CHANGED_BLOCKS / 4) throw new IllegalArgumentException("Placement too large");
+        if (coverage.placedColumns() + config.capWidth() > MAX_CHANGED_BLOCKS / 4) {
+            throw new IllegalArgumentException("Placement too large");
+        }
 
         List<SectionPlacement> sections = new ArrayList<>();
         List<Panel> panels = new ArrayList<>();
         Set<BlockPos> platform = new LinkedHashSet<>();
         Set<Long> used = new HashSet<>();
+        // Reserve the repeating layout first: adding a cap must not move a
+        // door's grid anchor, which MTR uses to detect a train at the stop.
         for (int repeat = 0; repeat < coverage.repeats(); repeat++) {
             for (PsdType type : config.pattern()) {
-                int start = panels.size();
-                Anchor anchor = anchor(curve, start, type.width(), used);
-                Direction facing = right ? anchor.travel.rotateYCounterclockwise() : anchor.travel.rotateYClockwise();
-                List<BlockPos> bases = new ArrayList<>();
-                for (int i = 0; i < type.width(); i++) {
-                    BlockPos base = anchor.first.offset(anchor.travel, i);
-                    used.add(key(base));
-                    bases.add(base);
-                    platform.add(base.down());
-                    OffsetCurve.Point a = curve.at(start + i), b = curve.at(start + i + 1);
-                    Panel panel = new Panel(base, type, facing, (right ? a : b).relativeTo(base),
-                            (right ? b : a).relativeTo(base));
-                    if (panel.width() < 0.05) throw new IllegalArgumentException("Bend too tight for MTR screen doors");
-                    panels.add(panel);
-                }
-                sections.add(new SectionPlacement(type, List.copyOf(bases), facing, anchor.travel));
+                sections.add(section(curve, panels.size(), type, right, used, panels, platform));
             }
         }
-
-        // Fill the platform under the visible curve even between diagonal storage cells.
-        // The first and last half metres already have anchors. Sampling beyond
-        // their centres adds a spurious extra block on node-centred straight rails.
-        for (int i = 4; i < panels.size() * 8 - 4; i++) {
-            OffsetCurve.Point p = curve.at((i + 0.5) / 8);
-            BlockPos support = BlockPos.ofFloored(p.x(), p.y(), p.z());
-            if (used.add(key(support))) platform.add(support);
+        for (PsdType type : config.endCaps()) {
+            sections.add(section(curve, panels.size(), type, right, used, panels, platform));
         }
-        if (platform.size() + panels.size() * 3 > MAX_CHANGED_BLOCKS) {
-            throw new IllegalArgumentException("Placement too large");
+        if (!config.startCaps().isEmpty()) {
+            List<Panel> prefix = new ArrayList<>();
+            List<SectionPlacement> startSections = new ArrayList<>();
+            int start = -config.startWidth();
+            for (PsdType type : config.startCaps()) {
+                startSections.add(section(curve, start + prefix.size(), type, right, used, prefix, platform));
+            }
+            sections.addAll(0, startSections);
+            panels.addAll(0, prefix);
         }
         return new Plan(List.copyOf(sections), Set.copyOf(platform), coverage, List.copyOf(panels));
+    }
+
+    private static SectionPlacement section(OffsetCurve curve, int start, PsdType type, boolean right,
+                                            Set<Long> used, List<Panel> panels, Set<BlockPos> platform) {
+        Anchor anchor = anchor(curve, start, type.width(), used);
+        Direction facing = right ? anchor.travel.rotateYCounterclockwise() : anchor.travel.rotateYClockwise();
+        List<BlockPos> bases = new ArrayList<>();
+        for (int i = 0; i < type.width(); i++) {
+            BlockPos base = anchor.first.offset(anchor.travel, i);
+            used.add(key(base));
+            bases.add(base);
+            platform.add(base.down());
+            OffsetCurve.Point a = curve.at(start + i), b = curve.at(start + i + 1);
+            Panel panel = new Panel(base, type, facing, (right ? a : b).relativeTo(base),
+                    (right ? b : a).relativeTo(base));
+            if (panel.width() < 0.05) throw new IllegalArgumentException("Bend too tight for MTR screen doors");
+            // Test the actual rendered back edge, not sub-block rail samples:
+            // short MTR transitions can contain abrupt tangent changes.
+            double rearX = panel.x(1, -0.875) - panel.x(0, -0.875);
+            double rearZ = panel.z(1, -0.875) - panel.z(0, -0.875);
+            double advance = rearZ * (panel.left().nx() + panel.right().nx())
+                    - rearX * (panel.left().nz() + panel.right().nz());
+            if (advance <= 0) throw new FoldedPlatformException();
+            panels.add(panel);
+        }
+        return new SectionPlacement(type, List.copyOf(bases), facing, anchor.travel);
     }
 
     // Both halves of an MTR door must be adjacent on one axis, even on a 45-degree bend.

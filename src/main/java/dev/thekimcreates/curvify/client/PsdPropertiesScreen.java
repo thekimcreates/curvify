@@ -1,65 +1,69 @@
 package dev.thekimcreates.curvify.client;
 
 import dev.thekimcreates.curvify.placement.PlacementConfig;
+import dev.thekimcreates.curvify.placement.PlatformOffset;
 import dev.thekimcreates.curvify.placement.PsdType;
-import net.minecraft.block.Block;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.tooltip.Tooltip;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
-import net.minecraft.item.BlockItem;
-import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 
-import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /** A ghost-slot editor: selecting entries never consumes or moves the player's inventory. */
 public final class PsdPropertiesScreen extends Screen {
     private static final int PANEL_WIDTH = 320;
     private static final int PANEL_HEIGHT = 240;
     private static final int SLOT = 20;
-    private static final int RESULT_COLUMNS = 14;
-    private static final int RESULT_ROWS = 2;
-    private static final int RESULTS_PER_PAGE = RESULT_COLUMNS * RESULT_ROWS;
+    private static final int PATTERN = PlacementConfig.MAX_CAP_SLOTS;
+    private static final int END = PATTERN + PlacementConfig.MAX_PATTERN_SLOTS;
+    private static final int START_X = 5, PATTERN_X = 70, END_X = 255, PATTERN_Y = 125;
+    private static final int RESULTS_Y = 89;
+    private static final int PLATFORM_X = 110, PLATFORM_Y = 151;
+    private static final int OFFSET_Y = 188;
+    private static final String[] AXES = {"x", "y", "z"};
 
     private final Screen previous;
     private final String railId;
-    private final List<Identifier> patternSlots = new ArrayList<>();
-    private final List<Candidate> allCandidates = new ArrayList<>();
-    private final List<Candidate> filteredCandidates = new ArrayList<>();
+    private final PsdType[] slots = new PsdType[END + PlacementConfig.MAX_CAP_SLOTS];
+    // Only look up explicitly supported MTR items. Never scan the inventory
+    // registry or display a missing item's fallback stack in the PSD palette.
+    private final List<PsdType> palette = Arrays.stream(PsdType.values())
+            .filter(type -> Registries.ITEM.containsId(type.itemId()))
+            .toList();
+    private List<PsdType> results = palette;
+    private Identifier platform;
 
     private TextFieldWidget searchField;
     private ButtonWidget frontBackButton;
     private ButtonWidget leftRightButton;
     private ButtonWidget deleteButton;
     private ButtonWidget saveButton;
-    private Identifier platformItemId = PlacementConfig.DEFAULT.platformBlockItemId();
+    private ButtonWidget platformButton;
+    private final String[] offsetText = new String[3];
+    private final TextFieldWidget[] offsetFields = new TextFieldWidget[3];
+    private ButtonWidget resetButton;
     private boolean startFar;
     private boolean leftSide;
     private boolean requestedConfig;
     private boolean waitingForConfig = true;
-    private int resultOffset;
-
-    private Identifier draggedItemId;
-    private int draggedFromPattern = -1;
-    private boolean draggedFromPlatform;
+    private PsdType dragged;
+    private int dragOrigin = -1;
 
     public PsdPropertiesScreen(Screen previous, String railId) {
         super(Text.translatable("curvify.psd_properties"));
         this.previous = previous;
         this.railId = railId;
-        for (int index = 0; index < PlacementConfig.MAX_PATTERN_SLOTS; index++) {
-            patternSlots.add(null);
-        }
         applyConfig(PlacementConfig.DEFAULT);
-        collectCandidates();
     }
 
     @Override
@@ -86,19 +90,40 @@ public final class PsdPropertiesScreen extends Screen {
         }).dimensions(left + 16 + controlWidth * 2, top + 24, controlWidth, 20).build());
         deleteButton.active = !waitingForConfig;
 
+        String lastQuery = searchField == null ? "" : searchField.getText();
         searchField = new TextFieldWidget(textRenderer, left + 8, top + 51, PANEL_WIDTH - 16, 20, Text.translatable("curvify.search"));
         searchField.setMaxLength(80);
         searchField.setPlaceholder(Text.translatable("curvify.search"));
-        searchField.setChangedListener(query -> filterCandidates());
+        searchField.setChangedListener(this::filterCandidates);
+        searchField.setText(lastQuery);
         addDrawableChild(searchField);
 
+        platformButton = addDrawableChild(ButtonWidget.builder(Text.translatable("curvify.platform_block"), button -> openPlatformPicker())
+                .dimensions(left + 8, top + PLATFORM_Y, 96, SLOT).build());
+        platformButton.active = !waitingForConfig;
+        for (int i = 0; i < AXES.length; i++) {
+            int axis = i;
+            Text label = Text.translatable("curvify.offset_" + AXES[i]);
+            var field = new TextFieldWidget(textRenderer, left + 9 + i * 82, top + OFFSET_Y, 71, 16, label);
+            field.setTooltip(Tooltip.of(Text.translatable("curvify.offset_" + AXES[i] + "_hint")));
+            field.setMaxLength(10);
+            field.setTextPredicate(value -> value.matches(axis == 1 ? "[+-]?[0-9]*" : "[+-]?[0-9]*(\\.[0-9]{0,4})?"));
+            field.setText(offsetText[i]);
+            field.setChangedListener(value -> {
+                offsetText[axis] = value;
+                updateOffsets();
+            });
+            offsetFields[i] = addDrawableChild(field);
+        }
+        resetButton = addDrawableChild(ButtonWidget.builder(Text.translatable("curvify.reset_offsets"),
+                button -> setOffset(PlatformOffset.ZERO)).dimensions(left + 254, top + OFFSET_Y - 2, 58, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.translatable("curvify.cancel"), button -> returnToPrevious())
                 .dimensions(left + PANEL_WIDTH - 172, top + PANEL_HEIGHT - 28, 80, 20)
                 .build());
         saveButton = addDrawableChild(ButtonWidget.builder(Text.translatable("curvify.save"), button -> save())
                 .dimensions(left + PANEL_WIDTH - 88, top + PANEL_HEIGHT - 28, 80, 20)
                 .build());
-        saveButton.active = !waitingForConfig;
+        updateOffsets();
 
         if (!requestedConfig) {
             requestedConfig = true;
@@ -123,42 +148,55 @@ public final class PsdPropertiesScreen extends Screen {
         if (deleteButton != null) {
             deleteButton.active = true;
         }
-        if (saveButton != null) {
-            saveButton.active = true;
-        }
+        updateOffsets();
+        if (platformButton != null) platformButton.active = true;
+    }
+
+    @Override
+    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+        super.renderBackground(context, mouseX, mouseY, delta);
+        drawPanel(context, panelLeft(), panelTop());
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        renderBackground(context, mouseX, mouseY, delta);
+        super.render(context, mouseX, mouseY, delta);
         final int left = panelLeft();
         final int top = panelTop();
 
-        drawPanel(context, left, top);
         final Text stateTitle = Text.literal(title.getString() + " • ")
                 .append(Text.translatable(startFar ? "curvify.far" : "curvify.near"))
                 .append(" • ")
                 .append(Text.translatable(leftSide ? "curvify.left" : "curvify.right"));
         context.drawCenteredTextWithShadow(textRenderer, stateTitle, width / 2, top + 8, 0xFFFFFF);
-        context.drawTextWithShadow(textRenderer, Text.translatable("curvify.search_results"), left + 8, top + 76, 0x404040);
-        context.drawTextWithShadow(textRenderer, Text.translatable("curvify.psd_pattern"), left + 8, top + 136, 0x404040);
-        context.drawTextWithShadow(textRenderer, Text.translatable("curvify.platform_block"), left + 8, top + 177, 0x404040);
-
-        renderResults(context, mouseX, mouseY, left + 20, top + 89);
-        renderPattern(context, mouseX, mouseY, left + 70, top + 149);
-        renderPlatform(context, mouseX, mouseY, left + 70, top + 190);
-
-        final Text hint = waitingForConfig
-                ? Text.translatable("curvify.loading")
-                : Text.translatable("curvify.drag_hint");
-        context.drawTextWithShadow(textRenderer, hint, left + 96, top + 196, 0x555555);
-
-        super.render(context, mouseX, mouseY, delta);
-
-        renderHoverTooltip(context, mouseX, mouseY);
-        if (draggedItemId != null) {
-            context.drawItem(itemStack(draggedItemId), mouseX - 8, mouseY - 8);
+        drawLabel(context, "curvify.built_in_only", width / 2, top + 76);
+        for (int i = 0; i < results.size(); i++) {
+            drawPsd(context, results.get(i), left + resultsX() + i * SLOT, top + RESULTS_Y);
         }
+        if (results.isEmpty()) drawLabel(context, "curvify.no_results", width / 2, top + RESULTS_Y + 6);
+
+        drawLabel(context, "curvify.start_cap", left + START_X + PATTERN * SLOT / 2, top + 114);
+        drawLabel(context, "curvify.psd_pattern", left + PANEL_WIDTH / 2, top + 114);
+        drawLabel(context, "curvify.end_cap", left + END_X + PATTERN * SLOT / 2, top + 114);
+        for (int i = 0; i < slots.length; i++) {
+            drawPsd(context, i == dragOrigin ? null : slots[i], left + slotX(i), top + PATTERN_Y);
+        }
+        for (int i = 0; i < AXES.length; i++) {
+            context.drawText(textRenderer, Text.translatable("curvify.offset_" + AXES[i]),
+                    left + 8 + i * 82, top + 176, 0x404040, false);
+        }
+        String hint = waitingForConfig ? "curvify.loading" : saveButton.active ? "curvify.drag_hint" : "curvify.offset_invalid";
+        context.drawText(textRenderer, Text.translatable(hint), left + 8, top + 218,
+                waitingForConfig || saveButton.active ? 0x404040 : 0x990000, false);
+
+        ItemStack material = Registries.ITEM.get(platform).getDefaultStack();
+        drawSlot(context, left + PLATFORM_X, top + PLATFORM_Y);
+        context.drawItem(material, left + PLATFORM_X + 2, top + PLATFORM_Y + 2);
+        context.drawText(textRenderer, textRenderer.trimToWidth(material.getName().getString(), PANEL_WIDTH - PLATFORM_X - 34),
+                left + PLATFORM_X + 26, top + PLATFORM_Y + 6, 0x404040, false);
+
+        if (dragged == null) renderHoverTooltip(context, mouseX, mouseY);
+        else context.drawItem(stack(dragged), mouseX - 8, mouseY - 8);
     }
 
     @Override
@@ -169,80 +207,44 @@ public final class PsdPropertiesScreen extends Screen {
         final int left = panelLeft();
         final int top = panelTop();
 
-        final int resultIndex = resultAt(mouseX, mouseY, left + 20, top + 89);
+        final int resultIndex = slotAt(mouseX - left, mouseY - top, resultsX(), RESULTS_Y, results.size());
         if (resultIndex >= 0 && button == 0) {
-            beginDrag(filteredCandidates.get(resultIndex).id(), -1, false);
+            dragged = results.get(resultIndex);
+            dragOrigin = -1;
             return true;
         }
-
-        final int patternIndex = slotAt(mouseX, mouseY, left + 70, top + 149, PlacementConfig.MAX_PATTERN_SLOTS);
-        if (patternIndex >= 0) {
+        if (button == 0 && inside(mouseX - left, mouseY - top, PLATFORM_X, PLATFORM_Y, SLOT, SLOT)) {
+            openPlatformPicker();
+            return true;
+        }
+        int slot = editSlotAt(mouseX, mouseY);
+        if (slot >= 0) {
             if (button == 1) {
-                patternSlots.set(patternIndex, null);
-            } else if (button == 0 && patternSlots.get(patternIndex) != null) {
-                final Identifier itemId = patternSlots.get(patternIndex);
-                patternSlots.set(patternIndex, null);
-                beginDrag(itemId, patternIndex, false);
+                slots[slot] = null;
+            } else if (button == 0 && slots[slot] != null) {
+                dragged = slots[slot];
+                dragOrigin = slot;
             }
             return true;
         }
-
-        if (inside(mouseX, mouseY, left + 70, top + 190, SLOT, SLOT)) {
-            if (button == 1) {
-                platformItemId = null;
-            } else if (button == 0 && platformItemId != null) {
-                final Identifier itemId = platformItemId;
-                platformItemId = null;
-                beginDrag(itemId, -1, true);
-            }
-            return true;
-        }
-
         return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (draggedItemId == null || button != 0) {
-            return super.mouseReleased(mouseX, mouseY, button);
+        if (dragged == null || button != 0) return super.mouseReleased(mouseX, mouseY, button);
+        int target = editSlotAt(mouseX, mouseY);
+        if (target >= 0) {
+            if (dragOrigin >= 0) slots[dragOrigin] = slots[target];
+            slots[target] = dragged;
         }
-
-        final int left = panelLeft();
-        final int top = panelTop();
-        final int patternIndex = slotAt(mouseX, mouseY, left + 70, top + 149, PlacementConfig.MAX_PATTERN_SLOTS);
-        boolean accepted = false;
-        if (patternIndex >= 0 && PsdType.isPsdItem(draggedItemId)) {
-            final Identifier displaced = patternSlots.set(patternIndex, draggedItemId);
-            restoreDisplaced(displaced);
-            accepted = true;
-        } else if (inside(mouseX, mouseY, left + 70, top + 190, SLOT, SLOT) && isPlatformItem(draggedItemId)) {
-            final Identifier displaced = platformItemId;
-            platformItemId = draggedItemId;
-            restoreDisplaced(displaced);
-            accepted = true;
-        }
-
-        if (!accepted) {
-            restoreDragOrigin();
-        }
-        clearDrag();
+        dragged = null;
+        dragOrigin = -1;
         return true;
     }
 
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        final int left = panelLeft();
-        final int top = panelTop();
-        if (inside(mouseX, mouseY, left + 20, top + 89, RESULT_COLUMNS * SLOT, RESULT_ROWS * SLOT)) {
-            final int maxOffset = Math.max(0, filteredCandidates.size() - RESULTS_PER_PAGE);
-            if (verticalAmount < 0) {
-                resultOffset = Math.min(maxOffset, resultOffset + RESULT_COLUMNS);
-            } else if (verticalAmount > 0) {
-                resultOffset = Math.max(0, resultOffset - RESULT_COLUMNS);
-            }
-            return true;
-        }
-        return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+    private void openPlatformPicker() {
+        client.setScreen(new PlatformPickerScreen(this, selected -> platform = selected));
     }
 
     @Override
@@ -256,19 +258,17 @@ public final class PsdPropertiesScreen extends Screen {
     }
 
     private void save() {
-        final List<PsdType> pattern = patternSlots.stream()
-                .filter(java.util.Objects::nonNull)
-                .map(PsdType::fromItemId)
-                .flatMap(java.util.Optional::stream)
-                .toList();
-        if (pattern.isEmpty() || platformItemId == null || !isPlatformItem(platformItemId)) {
-            return;
-        }
-        CurvifyClientNetworking.save(
-                railId,
-                new PlacementConfig(pattern, platformItemId, startFar, leftSide)
-        );
+        List<PsdType> pattern = selections(PATTERN, END);
+        if (waitingForConfig || !saveButton.active || pattern.isEmpty() || !PlatformPickerScreen.isPlatformItem(platform)) return;
+        PlatformOffset offset = new PlatformOffset(Double.parseDouble(offsetText[0]),
+                Integer.parseInt(offsetText[1]), Double.parseDouble(offsetText[2]));
+        CurvifyClientNetworking.save(railId, new PlacementConfig(pattern, platform, startFar, leftSide,
+                selections(0, PATTERN), selections(END, slots.length), offset));
         returnToPrevious();
+    }
+
+    private List<PsdType> selections(int first, int limit) {
+        return Arrays.stream(slots, first, limit).filter(Objects::nonNull).toList();
     }
 
     private void returnToPrevious() {
@@ -276,86 +276,108 @@ public final class PsdPropertiesScreen extends Screen {
     }
 
     private void applyConfig(PlacementConfig config) {
-        for (int index = 0; index < patternSlots.size(); index++) {
-            patternSlots.set(index, index < config.pattern().size() ? config.pattern().get(index).itemId() : null);
-        }
-        platformItemId = config.platformBlockItemId();
+        Arrays.fill(slots, null);
+        setSlots(0, config.startCaps());
+        setSlots(PATTERN, config.pattern());
+        setSlots(END, config.endCaps());
+        platform = config.platformBlockItemId();
+        setOffset(config.offset());
         startFar = config.startFar();
         leftSide = config.leftSide();
     }
 
-    private void collectCandidates() {
-        allCandidates.clear();
-        for (PsdType type : PsdType.values()) {
-            allCandidates.add(new Candidate(type.itemId(), true));
+    private void setOffset(PlatformOffset offset) {
+        offsetText[0] = java.math.BigDecimal.valueOf(offset.x()).stripTrailingZeros().toPlainString();
+        offsetText[1] = Integer.toString(offset.y());
+        offsetText[2] = java.math.BigDecimal.valueOf(offset.z()).stripTrailingZeros().toPlainString();
+        for (int i = 0; i < offsetFields.length; i++) {
+            if (offsetFields[i] != null) offsetFields[i].setText(offsetText[i]);
         }
-        Registries.ITEM.getIds().stream()
-                .filter(id -> !PsdType.isPsdItem(id))
-                .filter(this::isPlatformItem)
-                .map(id -> new Candidate(id, false))
-                .sorted(Comparator.comparing(Candidate::displayName).thenComparing(candidate -> candidate.id().toString()))
-                .forEach(allCandidates::add);
-        filterCandidates();
     }
 
-    private void filterCandidates() {
-        final String query = searchField == null ? "" : searchField.getText().toLowerCase(Locale.ROOT).trim();
-        filteredCandidates.clear();
-        allCandidates.stream()
-                .filter(candidate -> candidate.displayName().toLowerCase(Locale.ROOT).contains(query))
-                .forEach(filteredCandidates::add);
-        resultOffset = 0;
-    }
-
-    private void renderResults(DrawContext context, int mouseX, int mouseY, int x, int y) {
-        for (int visible = 0; visible < RESULTS_PER_PAGE; visible++) {
-            final int candidateIndex = resultOffset + visible;
-            final int slotX = x + visible % RESULT_COLUMNS * SLOT;
-            final int slotY = y + visible / RESULT_COLUMNS * SLOT;
-            drawSlot(context, slotX, slotY, candidateIndex < filteredCandidates.size());
-            if (candidateIndex < filteredCandidates.size()) {
-                context.drawItem(itemStack(filteredCandidates.get(candidateIndex).id()), slotX + 2, slotY + 2);
+    private void updateOffsets() {
+        if (saveButton == null) return;
+        boolean valid = true;
+        for (int i = 0; i < offsetFields.length; i++) {
+            var field = offsetFields[i];
+            field.setEditable(!waitingForConfig);
+            boolean ok;
+            try {
+                ok = switch (i) {
+                    case 0 -> Math.abs(Double.parseDouble(offsetText[i])) <= PlatformOffset.MAX_X;
+                    case 1 -> Math.abs((long) Integer.parseInt(offsetText[i])) <= PlatformOffset.MAX_Y;
+                    default -> {
+                        double z = Double.parseDouble(offsetText[i]);
+                        yield z >= PlatformOffset.MIN_Z && z <= PlatformOffset.MAX_Z;
+                    }
+                };
+            } catch (NumberFormatException ex) {
+                ok = false;
             }
+            field.setEditableColor(ok ? 0xE0E0E0 : 0xFF6666);
+            valid &= ok;
         }
-        if (filteredCandidates.isEmpty()) {
-            context.drawCenteredTextWithShadow(textRenderer, Text.translatable("curvify.no_results"), x + RESULT_COLUMNS * SLOT / 2, y + 25, 0x666666);
-        }
+        resetButton.active = !waitingForConfig;
+        saveButton.active = !waitingForConfig && valid;
     }
 
-    private void renderPattern(DrawContext context, int mouseX, int mouseY, int x, int y) {
-        for (int index = 0; index < patternSlots.size(); index++) {
-            final int slotX = x + index * SLOT;
-            drawSlot(context, slotX, y, true);
-            final Identifier itemId = patternSlots.get(index);
-            if (itemId != null) {
-                context.drawItem(itemStack(itemId), slotX + 2, y + 2);
-            }
-        }
+    private void setSlots(int index, List<PsdType> items) {
+        for (PsdType item : items) slots[index++] = item;
     }
 
-    private void renderPlatform(DrawContext context, int mouseX, int mouseY, int x, int y) {
-        drawSlot(context, x, y, true);
-        if (platformItemId != null) {
-            context.drawItem(itemStack(platformItemId), x + 2, y + 2);
+    private void filterCandidates(String query) {
+        String key = query.toLowerCase(Locale.ROOT).trim();
+        results = palette.stream()
+                .filter(type -> searchName(type).toLowerCase(Locale.ROOT).contains(key))
+                .toList();
+    }
+
+    private int resultsX() {
+        return (PANEL_WIDTH - results.size() * SLOT) / 2;
+    }
+
+    private static int slotX(int slot) {
+        if (slot < PATTERN) return START_X + slot * SLOT;
+        if (slot < END) return PATTERN_X + (slot - PATTERN) * SLOT;
+        return END_X + (slot - END) * SLOT;
+    }
+
+    private int editSlotAt(double mouseX, double mouseY) {
+        double x = mouseX - panelLeft(), y = mouseY - panelTop();
+        for (int i = 0; i < slots.length; i++) {
+            if (inside(x, y, slotX(i), PATTERN_Y, SLOT, SLOT)) return i;
         }
+        return -1;
+    }
+
+    private void drawPsd(DrawContext context, PsdType type, int x, int y) {
+        drawSlot(context, x, y);
+        if (type != null) context.drawItem(stack(type), x + 2, y + 2);
     }
 
     private void renderHoverTooltip(DrawContext context, int mouseX, int mouseY) {
-        final int left = panelLeft();
-        final int top = panelTop();
-        final int resultIndex = resultAt(mouseX, mouseY, left + 20, top + 89);
-        if (resultIndex >= 0) {
-            context.drawItemTooltip(textRenderer, itemStack(filteredCandidates.get(resultIndex).id()), mouseX, mouseY);
+        int x = mouseX - panelLeft(), y = mouseY - panelTop();
+        int result = slotAt(x, y, resultsX(), RESULTS_Y, results.size());
+        if (result >= 0) {
+            context.drawItemTooltip(textRenderer, stack(results.get(result)), mouseX, mouseY);
             return;
         }
-        final int patternIndex = slotAt(mouseX, mouseY, left + 70, top + 149, PlacementConfig.MAX_PATTERN_SLOTS);
-        if (patternIndex >= 0 && patternSlots.get(patternIndex) != null) {
-            context.drawItemTooltip(textRenderer, itemStack(patternSlots.get(patternIndex)), mouseX, mouseY);
+        if (inside(x, y, PLATFORM_X, PLATFORM_Y, SLOT, SLOT)) {
+            context.drawItemTooltip(textRenderer, Registries.ITEM.get(platform).getDefaultStack(), mouseX, mouseY);
             return;
         }
-        if (inside(mouseX, mouseY, left + 70, top + 190, SLOT, SLOT) && platformItemId != null) {
-            context.drawItemTooltip(textRenderer, itemStack(platformItemId), mouseX, mouseY);
+        int slot = editSlotAt(mouseX, mouseY);
+        if (slot < 0) return;
+        if (slots[slot] != null) {
+            context.drawItemTooltip(textRenderer, stack(slots[slot]), mouseX, mouseY);
+        } else if (slot < PATTERN || slot >= END) {
+            context.drawTooltip(textRenderer, Text.translatable(slot < PATTERN ? "curvify.start_hint" : "curvify.end_hint"), mouseX, mouseY);
         }
+    }
+
+    private void drawLabel(DrawContext context, String key, int center, int y) {
+        Text label = Text.translatable(key);
+        context.drawText(textRenderer, label, center - textRenderer.getWidth(label) / 2, y, 0x404040, false);
     }
 
     private void drawPanel(DrawContext context, int left, int top) {
@@ -364,21 +386,12 @@ public final class PsdPropertiesScreen extends Screen {
         context.fill(left + 4, top + 4, left + PANEL_WIDTH - 4, top + 20, 0xFF555555);
     }
 
-    private static void drawSlot(DrawContext context, int x, int y, boolean enabled) {
-        context.fill(x, y, x + SLOT, y + SLOT, 0xFF373737);
-        context.fill(x + 1, y + 1, x + SLOT - 1, y + SLOT - 1, enabled ? 0xFF8B8B8B : 0xFF666666);
-        context.fill(x + 2, y + 2, x + SLOT - 2, y + SLOT - 2, enabled ? 0xFFC6C6C6 : 0xFF777777);
+    static void drawSlot(DrawContext context, int x, int y) {
+        context.fill(x, y, x + SLOT, y + SLOT, 0xFFFFFFFF);
+        context.fill(x, y, x + SLOT - 1, y + SLOT - 1, 0xFF373737);
+        context.fill(x + 1, y + 1, x + SLOT - 1, y + SLOT - 1, 0xFF8B8B8B);
     }
 
-    private int resultAt(double mouseX, double mouseY, int x, int y) {
-        if (!inside(mouseX, mouseY, x, y, RESULT_COLUMNS * SLOT, RESULT_ROWS * SLOT)) {
-            return -1;
-        }
-        final int column = ((int) mouseX - x) / SLOT;
-        final int row = ((int) mouseY - y) / SLOT;
-        final int index = resultOffset + row * RESULT_COLUMNS + column;
-        return index < filteredCandidates.size() ? index : -1;
-    }
 
     private static int slotAt(double mouseX, double mouseY, int x, int y, int count) {
         if (!inside(mouseX, mouseY, x, y, count * SLOT, SLOT)) {
@@ -391,48 +404,9 @@ public final class PsdPropertiesScreen extends Screen {
         return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
     }
 
-    private void beginDrag(Identifier itemId, int patternIndex, boolean fromPlatform) {
-        draggedItemId = itemId;
-        draggedFromPattern = patternIndex;
-        draggedFromPlatform = fromPlatform;
-    }
 
-    private void restoreDragOrigin() {
-        if (draggedFromPattern >= 0) {
-            patternSlots.set(draggedFromPattern, draggedItemId);
-        } else if (draggedFromPlatform) {
-            platformItemId = draggedItemId;
-        }
-    }
-
-    private void restoreDisplaced(Identifier displaced) {
-        if (displaced == null) {
-            return;
-        }
-        if (draggedFromPattern >= 0) {
-            patternSlots.set(draggedFromPattern, displaced);
-        } else if (draggedFromPlatform) {
-            platformItemId = displaced;
-        }
-    }
-
-    private void clearDrag() {
-        draggedItemId = null;
-        draggedFromPattern = -1;
-        draggedFromPlatform = false;
-    }
-
-    private boolean isPlatformItem(Identifier id) {
-        final Item item = Registries.ITEM.get(id);
-        if (!(item instanceof BlockItem blockItem) || PsdType.isPsdItem(id)) {
-            return false;
-        }
-        final Block block = blockItem.getBlock();
-        return !block.getDefaultState().isAir() && !block.getDefaultState().hasBlockEntity();
-    }
-
-    private static ItemStack itemStack(Identifier id) {
-        return Registries.ITEM.get(id).getDefaultStack();
+    private static ItemStack stack(PsdType type) {
+        return Registries.ITEM.get(type.itemId()).getDefaultStack();
     }
 
     private Text frontBackText() {
@@ -451,9 +425,14 @@ public final class PsdPropertiesScreen extends Screen {
         return Math.max(0, (height - PANEL_HEIGHT) / 2);
     }
 
-    private record Candidate(Identifier id, boolean psd) {
-        private String displayName() {
-            return itemStack(id).getName().getString();
-        }
+    private static String searchName(PsdType type) {
+        // MTR gives the six items a common name; also search their localized tooltips.
+        String section = switch (type.kind()) {
+            case DOOR -> "tooltip.mtr.psd_apg_door";
+            case GLASS -> "tooltip.mtr.psd_apg_glass";
+            case GLASS_END -> "tooltip.mtr.psd_apg_glass_end";
+        };
+        return stack(type).getName().getString() + " " + Text.translatable(section).getString()
+                + " " + type.style() + " MTR PSDs";
     }
 }
