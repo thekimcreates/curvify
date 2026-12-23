@@ -12,6 +12,7 @@ public final class Curvify implements ModInitializer {
     @Override
     public void onInitialize() {
         CurvifyNetworking.registerServerReceivers();
+        dev.thekimcreates.curvify.placement.PlatformInteractions.register();
         LOGGER.info("Curvify initialized without custom blocks, items, tools, or creative tabs");
     }
 }

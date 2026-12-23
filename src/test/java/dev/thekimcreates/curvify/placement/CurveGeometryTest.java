@@ -173,6 +173,35 @@ final class CurveGeometryTest {
     }
 
     @Test
+    void barePlatformAndManualSeamsSurviveSync() {
+        var material = PlacementConfig.DEFAULT.platformBlockItemId();
+        for (boolean far : List.of(true, false)) {
+            for (boolean left : List.of(true, false)) {
+                var config = new PlacementConfig(List.of(), material, far, left);
+                var plan = RailPlacementPlanner.create(rail(16, 16, Angle.N), config);
+                assertEquals(plan.platformPositions(), plan.allPositions());
+                assertTrue(plan.sections().isEmpty());
+                var list = new java.util.ArrayList<>(plan.panels());
+                assertTrue(list.stream().allMatch(p -> p.type() == null));
+                list.set(4, list.get(4).withType(PsdType.GLASS_1));
+                list.set(5, list.get(5).withType(PsdType.DOOR_2));
+                list.set(6, list.get(6).withType(PsdType.DOOR_2));
+                var synced = PanelCodec.decode(PanelCodec.encode(list));
+                for (int i = 0; i < list.size(); i++) {
+                    assertEquals(list.get(i).type(), synced.get(i).type());
+                    assertEquals(list.get(i).yaw(), synced.get(i).yaw(), 1e-5);
+                    if (i > 0) {
+                        assertEquals(!left ^ far, synced.get(i - 1).rightOf(synced.get(i)));
+                        assertEquals(left ^ far, synced.get(i).rightOf(synced.get(i - 1)));
+                    }
+                }
+            }
+        }
+        assertThrows(IllegalArgumentException.class, () -> new PlacementConfig(List.of(), material, false, false,
+                List.of(PsdType.GLASS_END_1), List.of()));
+    }
+
+    @Test
     void configRoundTripAndSlotLimits() {
         var d = PlacementConfig.DEFAULT;
         var start = List.of(PsdType.GLASS_END_1, PsdType.GLASS_2, PsdType.DOOR_1);

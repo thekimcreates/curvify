@@ -19,11 +19,12 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.Identifier;
 
 public final class CurvifyNetworking {
-    public static final Identifier REQUEST_CONFIG = id("request_config_v4");
-    public static final Identifier CONFIG_SYNC = id("config_sync_v4");
-    public static final Identifier SAVE = id("save_v4");
+    public static final Identifier REQUEST_CONFIG = id("request_config_v5");
+    public static final Identifier CONFIG_SYNC = id("config_sync_v5");
+    public static final Identifier SAVE = id("save_v5");
+    public static final Identifier CONFIRM = id("confirm_replace");
     public static final Identifier DELETE = id("delete");
-    public static final Identifier PANELS = id("panels_v2");
+    public static final Identifier PANELS = id("panels_v3");
     public static final Identifier DOOR = id("door_v1");
     private static final int MAX_RAIL_ID_LENGTH = 128;
 
@@ -31,14 +32,26 @@ public final class CurvifyNetworking {
     }
 
     public static void registerServerReceivers() {
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> TrainStops.clear());
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            TrainStops.clear();
+            CurvifyPlacementService.clearPending();
+        });
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> CurvifyPlacementService.cancel(handler.player));
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (server.getTicks() % 40 == 0) TrainStops.expire();
+            if (server.getTicks() % 40 == 0) {
+                TrainStops.expire();
+                CurvifyPlacementService.expire(server.getTicks());
+            }
         });
         ServerPlayNetworking.registerGlobalReceiver(DOOR, (server, player, handler, buffer, sender) -> {
             var pos = buffer.readBlockPos();
             int step = buffer.readUnsignedByte();
             server.execute(() -> TrainStops.receive(player, pos, step));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(CONFIRM, (server, player, handler, buffer, sender) -> {
+            var token = buffer.readUuid();
+            boolean proceed = buffer.readBoolean();
+            server.execute(() -> CurvifyPlacementService.confirm(player, token, proceed));
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> syncWorld(handler.player));
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((player, origin, destination) -> syncWorld(player));
@@ -66,7 +79,15 @@ public final class CurvifyNetworking {
         });
     }
 
+    public static void askReplace(ServerPlayerEntity player, java.util.UUID token, int count) {
+        var buffer = PacketByteBufs.create();
+        buffer.writeUuid(token);
+        buffer.writeVarInt(count);
+        ServerPlayNetworking.send(player, CONFIRM, buffer);
+    }
+
     private static void syncWorld(ServerPlayerEntity player) {
+        CurvifyPlacementService.cancel(player);
         sendPanels(player, "", new byte[0], PlacementConfig.DEFAULT.platformBlockItemId());
         CurvifyPlacementState.get(player.getServerWorld()).forEach((id, record) -> {
             if (!record.panels().isEmpty()) sendPanels(player, id, PanelCodec.encode(record.panels()), record.config().platformBlockItemId());

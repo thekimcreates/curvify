@@ -40,6 +40,10 @@ public final class RailPlacementPlanner {
         // Reserve the repeating layout first: adding a cap must not move a
         // door's grid anchor, which MTR uses to detect a train at the stop.
         for (int repeat = 0; repeat < coverage.repeats(); repeat++) {
+            if (config.pattern().isEmpty()) {
+                section(curve, panels.size(), null, right, used, panels, platform);
+                continue;
+            }
             for (PsdType type : config.pattern()) {
                 sections.add(section(curve, panels.size(), type, right, used, panels, platform));
             }
@@ -62,10 +66,11 @@ public final class RailPlacementPlanner {
 
     private static SectionPlacement section(OffsetCurve curve, int start, PsdType type, boolean right,
                                             Set<Long> used, List<Panel> panels, Set<BlockPos> platform) {
-        Anchor anchor = anchor(curve, start, type.width(), used);
+        int width = type == null ? 1 : type.width();
+        Anchor anchor = anchor(curve, start, width, used);
         Direction facing = right ? anchor.travel.rotateYCounterclockwise() : anchor.travel.rotateYClockwise();
         List<BlockPos> bases = new ArrayList<>();
-        for (int i = 0; i < type.width(); i++) {
+        for (int i = 0; i < width; i++) {
             BlockPos base = anchor.first.offset(anchor.travel, i);
             used.add(key(base));
             bases.add(base);
@@ -138,6 +143,7 @@ public final class RailPlacementPlanner {
         public Set<BlockPos> allPositions() {
             Set<BlockPos> positions = new LinkedHashSet<>(platformPositions);
             for (Panel panel : panels) {
+                if (panel.type() == null) continue;
                 for (int layer = 0; layer < 3; layer++) positions.add(panel.base().up(layer));
             }
             return positions;

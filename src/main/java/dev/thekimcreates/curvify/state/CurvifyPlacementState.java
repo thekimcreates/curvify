@@ -34,7 +34,7 @@ public final class CurvifyPlacementState extends PersistentState {
             try {
                 PlacementRecord record = PlacementRecord.fromNbt(placementsNbt.getCompound(railId));
                 placements.put(railId, record);
-                index.add(record.panels());
+                index.add(railId, record.panels(), record.config().platformBlockItemId());
             } catch (RuntimeException error) {
                 dev.thekimcreates.curvify.Curvify.LOGGER.warn("Cannot read placement {}", railId, error);
             }
@@ -46,9 +46,13 @@ public final class CurvifyPlacementState extends PersistentState {
     }
 
     public void put(String railId, PlacementRecord record) {
+        // Server and client must collide against exactly the same coordinates,
+        // including the float quantisation used by the saved/wire format.
+        record = new PlacementRecord(record.config(), record.originalStates(), record.expectedBlocks(),
+                PanelCodec.decode(PanelCodec.encode(record.panels())));
         PlacementRecord old = placements.put(railId, record);
         if (old != null) index.remove(old.panels());
-        index.add(record.panels());
+        index.add(railId, record.panels(), record.config().platformBlockItemId());
         markDirty();
     }
 

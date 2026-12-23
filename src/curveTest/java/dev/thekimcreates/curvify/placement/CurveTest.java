@@ -6,6 +6,16 @@ import dev.thekimcreates.curvify.state.*;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.block.Blocks;
+import net.minecraft.entity.Entity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Hand;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.Direction;
+import net.minecraft.registry.Registries;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import static dev.thekimcreates.curvify.util.BlockStateUtil.value;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.util.ScreenshotRecorder;
@@ -55,6 +65,8 @@ public final class CurveTest implements ClientModInitializer {
             List.of(PsdType.GLASS_END_2, PsdType.GLASS_2), List.of(PsdType.GLASS_1, PsdType.GLASS_END_1),
             new PlatformOffset(-1.25, 1, 0.5));
     private final RailPlacementPlanner.Plan other = RailPlacementPlanner.create(rail, flipped);
+    private final PlacementConfig bare = new PlacementConfig(List.of(), config.platformBlockItemId(), false, false);
+    private final List<Panel> edge = RailPlacementPlanner.create(rail, bare).panels();
     private final String worldName = "CurveTest-" + UUID.randomUUID();
     private boolean started;
     private boolean rejoining;
@@ -71,6 +83,12 @@ public final class CurveTest implements ClientModInitializer {
     }
 
     private void tick(MinecraftClient client) {
+        if (!started && client.currentScreen instanceof net.minecraft.client.gui.screen.AccessibilityOnboardingScreen &&
+                client.getOverlay() == null) {
+            client.options.onboardAccessibility = false;
+            client.setScreen(new TitleScreen());
+            return;
+        }
         if (++age > 2200) {
             throw new AssertionError("CurveTest timeout at " + tick + " in " + client.currentScreen);
         }
@@ -324,12 +342,144 @@ public final class CurveTest implements ClientModInitializer {
                     throw new AssertionError("Delete failed at " + pos);
                 }
             }
-            Curvify.LOGGER.info("CurveTest PASS: MTR rail, menu, sync, flipped layout, open/closed collision, reload and delete");
+            server.submit(() -> server.getOverworld().setBlockState(edge.get(0).base().down(), Blocks.STONE.getDefaultState())).join();
+            CurvifyClientNetworking.save(id, bare);
+        }
+        if (tick == 405) {
+            if (!(client.currentScreen instanceof net.minecraft.client.gui.screen.ConfirmScreen))
+                throw new AssertionError("Missing confirmation: " + client.currentScreen);
+            try (var picture = ScreenshotRecorder.takeScreenshot(client.getFramebuffer())) {
+                picture.writeTo(Path.of("confirm.png"));
+            } catch (Exception e) { throw new AssertionError(e); }
+            click(client, "Cancel");
+        }
+        if (tick == 415) {
+            if (!client.world.getBlockState(edge.get(0).base().down()).isOf(Blocks.STONE) ||
+                    server.submit(() -> CurvifyPlacementState.get(server.getOverworld()).get(id).isPresent()).join())
+                throw new AssertionError("Cancel changed world");
+            CurvifyClientNetworking.save(id, bare);
+        }
+        if (tick == 430) click(client, "Continue");
+        if (tick == 450) server.submit(() -> checkManual(server.getOverworld())).join();
+        if (tick == 470) {
+            checkManualState(client.world);
+            server.submit(() -> checkRemoval(server.getOverworld())).join();
+            CurvifyClientNetworking.delete(id);
+        }
+        if (tick == 490) {
+            if (!client.world.getBlockState(edge.get(0).base().down()).isOf(Blocks.STONE))
+                throw new AssertionError("Missing original block");
+            Curvify.LOGGER.info("CurveTest PASS: train, movement, reload, confirmation, manual placement, glass merge, header sync and restore");
             client.scheduleStop();
         }
     }
 
+    private static void use(ServerWorld world, BlockPos pos, String item, boolean sneak) {
+        var player = world.getPlayers().get(0);
+        player.setStackInHand(Hand.MAIN_HAND, Registries.ITEM.get(new Identifier("mtr", item)).getDefaultStack());
+        player.setSneaking(sneak);
+        var result = UseBlockCallback.EVENT.invoker().interact(player, world, Hand.MAIN_HAND,
+                new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false));
+        player.setSneaking(false);
+        if (result != ActionResult.SUCCESS) throw new AssertionError(item + " at " + pos + " returned " + result);
+    }
+
+    private void checkManual(ServerWorld world) {
+        var player = world.getPlayers().get(0);
+        player.changeGameMode(GameMode.CREATIVE);
+        var index = CurvifyPlacementState.get(world).index;
+        boolean testedCorner = false;
+        for (var p : edge) {
+            if (!index.isEdge(p.base().down(), world.getBlockState(p.base().down())) || !world.isAir(p.base()))
+                throw new AssertionError("Expected a bare edge " + p);
+            for (double u : new double[]{.2, .8}) {
+                Vec3d start = Vec3d.of(p.base()).add(p.x(u, -.6), 1, p.z(u, -.6));
+                var end = start.add(0, -2, 0);
+                if (BlockPos.ofFloored(start).down(2).equals(p.base().down())) continue;
+                var hit = index.target(world, start, end, BlockHitResult.createMissed(end, Direction.UP, BlockPos.ofFloored(end)));
+                if (hit == null || !hit.getBlockPos().equals(p.base().down())) throw new AssertionError("Missed curved edge " + p);
+                testedCorner = true;
+            }
+        }
+        if (!straight && !testedCorner) throw new AssertionError("No overhanging edge checked");
+        for (int i = 7; i <= 9; i++) use(world, edge.get(i).base().down(), "psd_glass", false);
+        var center = edge.get(8).base();
+        use(world, center.up(), "brush", false);
+        assertSide(world, center, "middle");
+        use(world, center, "brush", true);
+        for (int i = 7; i <= 9; i++) assertSide(world, edge.get(i).base(), "single");
+        use(world, center, "brush", false);
+        String original = value(world.getBlockState(center.up(2)), "propagate_property");
+        use(world, center.up(2), "brush", false);
+        if (original.equals(value(world.getBlockState(center.up(2)), "propagate_property")))
+            throw new AssertionError("Brush did not change header");
+        use(world, edge.get(10).base().down(), "psd_door", false);
+        use(world, edge.get(16).base().down(), "psd_glass_2", false);
+        checkManualState(world);
+        use(world, edge.get(16).base().up(2), "brush", false);
+        use(world, edge.get(16).base(), "brush", false);
+        assertSide(world, edge.get(16).base(), "single");
+        checkManualState(world);
+        var record = CurvifyPlacementState.get(world).get(id).orElseThrow();
+        var restored = PlacementRecord.fromNbt(record.toNbt());
+        if (!restored.config().equals(bare) || !restored.panels().equals(record.panels()))
+            throw new AssertionError("Manual placement not persistent");
+        Curvify.LOGGER.info("CurveTest manual edits and NBT PASS");
+    }
+
+    private void checkRemoval(ServerWorld world) {
+        var player = world.getPlayers().get(0);
+        player.setStackInHand(Hand.MAIN_HAND, net.minecraft.item.ItemStack.EMPTY);
+        for (int i : new int[]{8, 10}) {
+            var pos = edge.get(i).base();
+            if (!player.interactionManager.tryBreakBlock(pos)) throw new AssertionError("Break failed " + pos);
+        }
+        for (int i : new int[]{8, 10, 11}) {
+            var pos = edge.get(i).base();
+            if (!world.isAir(pos) || !world.isAir(pos.up()) || !world.isAir(pos.up(2))) throw new AssertionError("Orphan " + pos);
+            use(world, pos.down(), "psd_glass_2", false);
+        }
+        assertSide(world, edge.get(7).base(), "single");
+        assertSide(world, edge.get(9).base(), "single");
+    }
+
+    private static void assertSide(World world, BlockPos pos, String expected) {
+        for (int h = 0; h < 3; h++) {
+            var state = world.getBlockState(pos.up(h));
+            if (!value(state, "side").equals(expected)) throw new AssertionError("Expected " + expected + " at " + pos + ": " + state);
+        }
+    }
+
+    private void checkManualState(World world) {
+        var index = PanelIndex.forView(world);
+        assertSide(world, edge.get(8).base(), "middle");
+        String direction = value(world.getBlockState(edge.get(8).base().up(2)), "propagate_property");
+        for (int i : new int[]{7, 8, 9, 10, 11, 16}) {
+            var base = edge.get(i).base();
+            var entry = index.find(base, world.getBlockState(base));
+            if (entry == null || entry.panel.door() != (i == 10 || i == 11) || Math.abs(entry.panel.yaw() - edge.get(i).yaw()) > 1e-5)
+                throw new AssertionError("Wrong manual orientation " + base);
+            if (!value(world.getBlockState(base.up(2)), "propagate_property").equals(direction) || direction.isEmpty())
+                throw new AssertionError("Header mismatch " + base);
+        }
+    }
+
     private void checkPhysics(World world, Set<BlockPos> open) {
+        for (int i = 2; i < plan.panels().size() - 2; i++) {
+            Panel p = plan.panels().get(i);
+            for (int step = 0; step < 8; step++) {
+                if (!move(world, p, step / 8d, -.63, (step + 1) / 8d, -.63, -.08) ||
+                        !move(world, p, (step + 1) / 8d, -.63, step / 8d, -.63, -.08))
+                    throw new AssertionError("Movement snag along edge " + p + " at step " + step);
+            }
+            if (!p.door()) continue;
+            var entry = PanelIndex.forView(world).find(p.base(), world.getBlockState(p.base()));
+            if (!entry.pair().equals(p.base())) continue;
+            boolean passed = true;
+            for (int step = 0; step < 12 && passed; step++)
+                passed = move(world, p, 1, -.72 + step * .12, 1, -.60 + step * .12, 0);
+            if (passed != open.contains(p.base())) throw new AssertionError("Door crossing " + p + " passed=" + passed);
+        }
         for (Panel panel : plan.panels()) {
             BlockPos base = panel.base();
             String label = (world.isClient ? "client " : "server ") + base;
@@ -364,6 +514,15 @@ public final class CurveTest implements ClientModInitializer {
                 throw new AssertionError("Player passage mismatch " + label);
             }
         }
+    }
+
+    private static boolean move(World world, Panel panel, double u, double depth, double endU, double endDepth, double dy) {
+        var base = panel.base();
+        double x = panel.x(u, depth), z = panel.z(u, depth);
+        var box = Box.of(new Vec3d(base.getX() + x, base.getY() + .9, base.getZ() + z), .6, 1.8, .6);
+        var desired = new Vec3d(panel.x(endU, endDepth) - x, dy, panel.z(endU, endDepth) - z);
+        var actual = Entity.adjustMovementForCollisions(world.getPlayers().get(0), desired, box, world, List.of());
+        return actual.squaredDistanceTo(desired.x, 0, desired.z) < 1e-12;
     }
 
     private static void checkResults(MinecraftClient client, String query, int expected) {

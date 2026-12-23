@@ -185,7 +185,8 @@ public final class PsdPropertiesScreen extends Screen {
             context.drawText(textRenderer, Text.translatable("curvify.offset_" + AXES[i]),
                     left + 8 + i * 82, top + 176, 0x404040, false);
         }
-        String hint = waitingForConfig ? "curvify.loading" : saveButton.active ? "curvify.drag_hint" : "curvify.offset_invalid";
+        String hint = waitingForConfig ? "curvify.loading" : !saveButton.active ? "curvify.offset_invalid" :
+                selections(PATTERN, END).isEmpty() ? "curvify.edge_only" : "curvify.drag_hint";
         context.drawText(textRenderer, Text.translatable(hint), left + 8, top + 218,
                 waitingForConfig || saveButton.active ? 0x404040 : 0x990000, false);
 
@@ -259,7 +260,11 @@ public final class PsdPropertiesScreen extends Screen {
 
     private void save() {
         List<PsdType> pattern = selections(PATTERN, END);
-        if (waitingForConfig || !saveButton.active || pattern.isEmpty() || !PlatformPickerScreen.isPlatformItem(platform)) return;
+        if (waitingForConfig || !saveButton.active || !PlatformPickerScreen.isPlatformItem(platform)) return;
+        if (pattern.isEmpty() && Arrays.stream(slots).anyMatch(Objects::nonNull)) {
+            client.player.sendMessage(Text.translatable("curvify.clear_caps"), true);
+            return;
+        }
         PlatformOffset offset = new PlatformOffset(Double.parseDouble(offsetText[0]),
                 Integer.parseInt(offsetText[1]), Double.parseDouble(offsetText[2]));
         CurvifyClientNetworking.save(railId, new PlacementConfig(pattern, platform, startFar, leftSide,

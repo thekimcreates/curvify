@@ -23,7 +23,7 @@ public final class PanelCodec {
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             for (Panel panel : panels) {
                 out.writeLong(panel.base().asLong());
-                out.writeByte(panel.type().ordinal());
+                out.writeByte(panel.type() == null ? 255 : panel.type().ordinal());
                 out.writeByte(panel.facing().getId());
                 write(out, panel.left());
                 write(out, panel.right());
@@ -40,7 +40,8 @@ public final class PanelCodec {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             while (in.available() > 0) {
                 BlockPos pos = BlockPos.fromLong(in.readLong());
-                PsdType type = TYPES[in.readUnsignedByte()];
+                int code = in.readUnsignedByte();
+                PsdType type = code == 255 ? null : TYPES[code];
                 Panel panel = new Panel(pos, type, Direction.byId(in.readUnsignedByte()), read(in), read(in));
                 if (!(panel.width() > 0.01 && panel.width() < 1.01)) throw new IllegalArgumentException("Invalid PSD width");
                 result.add(panel);

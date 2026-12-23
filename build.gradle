@@ -11,7 +11,7 @@ base {
 }
 
 tasks.withType(AbstractArchiveTask).configureEach {
-    archiveVersion = "v${project.version}-Final+${project.minecraft_version}-Offsets"
+    archiveVersion = "v${project.version}+${project.minecraft_version}-Interaction"
 }
 
 repositories {

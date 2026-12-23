@@ -43,13 +43,13 @@ public record PlacementConfig(
             throw new IllegalArgumentException("Each end supports at most three PSD items");
         }
         platformBlockItemId = Objects.requireNonNull(platformBlockItemId, "platformBlockItemId");
-        if (pattern.isEmpty() || pattern.size() > MAX_PATTERN_SLOTS) {
-            throw new IllegalArgumentException("PSD pattern must contain 1 to 9 items");
+        if (pattern.size() > MAX_PATTERN_SLOTS || (pattern.isEmpty() && (!startCaps.isEmpty() || !endCaps.isEmpty()))) {
+            throw new IllegalArgumentException("Clear all PSD slots for a platform-only layout");
         }
     }
 
     public int patternWidth() {
-        return pattern.stream().mapToInt(PsdType::width).sum();
+        return pattern.isEmpty() ? 1 : pattern.stream().mapToInt(PsdType::width).sum();
     }
 
     public int startWidth() {
@@ -95,7 +95,7 @@ public record PlacementConfig(
 
     public static PlacementConfig read(PacketByteBuf buffer) {
         return new PlacementConfig(
-                readSlots(buffer, 1, MAX_PATTERN_SLOTS),
+                readSlots(buffer, 0, MAX_PATTERN_SLOTS),
                 buffer.readIdentifier(),
                 buffer.readBoolean(),
                 buffer.readBoolean(),

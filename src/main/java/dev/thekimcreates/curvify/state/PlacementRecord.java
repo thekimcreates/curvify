@@ -84,7 +84,7 @@ public record PlacementRecord(
         final NbtCompound configNbt = root.getCompound(CONFIG);
         final List<PsdType> pattern = readSlots(configNbt, PATTERN, PlacementConfig.MAX_PATTERN_SLOTS);
         final PlacementConfig config = new PlacementConfig(
-                pattern.isEmpty() ? PlacementConfig.DEFAULT.pattern() : pattern,
+                configNbt.contains(PATTERN) ? pattern : PlacementConfig.DEFAULT.pattern(),
                 new Identifier(configNbt.getString(PLATFORM)),
                 configNbt.getBoolean(START_FAR),
                 configNbt.getBoolean(LEFT_SIDE),

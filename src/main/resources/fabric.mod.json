@@ -3,7 +3,7 @@
   "id": "curvify",
   "version": "${version}",
   "name": "Curvify",
-  "description": "Curved platform screen door placement using Minecraft Transit Railway's built-in PSD blocks.",
+  "description": "Build curved platforms with MTR screen doors. Place sections by hand or repeat a pattern, merge glass and sync headers along the curve.",
   "authors": [
     "thekimcreates"
   ],

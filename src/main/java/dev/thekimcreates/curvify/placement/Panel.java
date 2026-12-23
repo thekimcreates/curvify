@@ -16,6 +16,21 @@ public record Panel(BlockPos base, PsdType type, Direction facing, Edge left, Ed
         if (!facing.getAxis().isHorizontal()) throw new IllegalArgumentException("Invalid panel direction");
     }
 
+    /** A bare edge retains its curve even when there is no PSD above it. */
+    public Panel withType(PsdType replacement) {
+        return new Panel(base, replacement, facing, left, right);
+    }
+
+    public boolean door() {
+        return type != null && type.kind() == PsdType.Kind.DOOR;
+    }
+
+    /** True if the adjacent column starts at this panel's right seam. */
+    public boolean rightOf(Panel adjacent) {
+        return Math.abs(base.getX() - adjacent.base.getX() + right.x - adjacent.left.x) < 0.001 &&
+                Math.abs(base.getZ() - adjacent.base.getZ() + right.z - adjacent.left.z) < 0.001;
+    }
+
     public double dx() { return right.x - left.x; }
     public double dz() { return right.z - left.z; }
     public double width() { return Math.hypot(dx(), dz()); }

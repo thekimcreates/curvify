@@ -11,6 +11,10 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.BlockView;
 import net.minecraft.world.World;
@@ -41,19 +45,28 @@ public final class PanelIndex {
         Block edge = Registries.ITEM.get(item) instanceof BlockItem block ? block.getBlock() : null;
         if (edge != null) CANDIDATES.add(edge);
         if (edge != null && !panels.isEmpty()) materials.merge(edge, panels.size(), Integer::sum);
+        Entry prev = null;
         for (int p = 0; p < panels.size(); p++) {
             Panel panel = panels.get(p);
             Entry entry = new Entry(railId, panel, edge);
-            if (panel.type().kind() == PsdType.Kind.DOOR && p > 0) {
-                Entry prev = entries.get(panels.get(p - 1).base());
-                if (prev != null && prev.panel.type().kind() == PsdType.Kind.DOOR && prev.mate == null) {
+            if (prev != null) {
+                boolean forward = prev.panel.rightOf(panel);
+                if (forward) {
+                    prev.nextRight = entry;
+                    entry.nextLeft = prev;
+                } else {
+                    prev.nextLeft = entry;
+                    entry.nextRight = prev;
+                }
+                if (panel.door() && prev.panel.door() && prev.mate == null) {
                     prev.mate = entry;
                     entry.mate = prev;
-                    entry.right = panel.base().equals(prev.panel.base().offset(panel.facing().rotateYClockwise()));
+                    entry.right = forward;
                     prev.right = !entry.right;
                 }
             }
-            for (int i = -1; i < 3; i++) entries.put(panel.base().up(i), entry);
+            prev = entry;
+            for (int i = -1; i < (panel.type() == null ? 0 : 3); i++) entries.put(panel.base().up(i), entry);
         }
     }
 
@@ -61,7 +74,7 @@ public final class PanelIndex {
         for (Panel panel : panels) {
             Entry entry = entries.remove(panel.base().down());
             if (entry != null && entry.edge != null) materials.computeIfPresent(entry.edge, (key, count) -> count == 1 ? null : count - 1);
-            for (int i = 0; i < 3; i++) entries.remove(panel.base().up(i));
+            if (entry != null) for (int i = 0; i < 3; i++) entries.remove(panel.base().up(i), entry);
         }
     }
 
@@ -76,6 +89,30 @@ public final class PanelIndex {
 
     public boolean hasAnchor(BlockPos pos) {
         return !entries.isEmpty() && entries.containsKey(pos);
+    }
+
+    public boolean isEmpty() { return entries.isEmpty(); }
+
+    // A vertical ray over a rotated corner may never enter its storage cell.
+    // Test nearby actual outlines but never select through a nearer vanilla hit.
+    public BlockHitResult target(World world, Vec3d start, Vec3d end, HitResult vanilla) {
+        double nearest = start.squaredDistanceTo(vanilla.getType() == HitResult.Type.MISS ? end : vanilla.getPos());
+        BlockHitResult best = null;
+        Box scan = new Box(start, end).expand(1.5, 0, 1.5);
+        for (var pos : BlockPos.iterate(BlockPos.ofFloored(scan.minX, scan.minY, scan.minZ),
+                BlockPos.ofFloored(scan.maxX, scan.maxY, scan.maxZ))) {
+            if (!hasAnchor(pos)) continue;
+            var state = world.getBlockState(pos);
+            if (find(pos, state) == null) continue;
+            var hit = state.getOutlineShape(world, pos).raycast(start, end, pos.toImmutable());
+            if (hit == null) continue;
+            double distance = start.squaredDistanceTo(hit.getPos());
+            if (distance + 1e-8 < nearest) {
+                nearest = distance;
+                best = hit;
+            }
+        }
+        return best;
     }
 
     public boolean isEdge(BlockPos pos, BlockState state) {
@@ -116,13 +153,14 @@ public final class PanelIndex {
         private final Block edge;
         private final Map<BlockState, VoxelShape> endShapes;
         private boolean right;
-        private Entry mate;
+        private Entry mate, nextLeft, nextRight;
+        public Entry neighbor(boolean left) { return left ? nextLeft : nextRight; }
         private volatile VoxelShape body, top;
         private VoxelShape source, floor;
 
         // Collision can delegate to outline, and the two-argument collision
         // method can delegate to the three-argument one. Never bend twice.
-        public VoxelShape warp(VoxelShape original) {
+        public synchronized VoxelShape warp(VoxelShape original) {
             if (original == floor || original.isEmpty()) return original;
             if (source != original && (source == null || !source.getBoundingBoxes().equals(original.getBoundingBoxes()))) {
                 floor = CurvedShapes.edge(panel, original);
@@ -149,7 +187,7 @@ public final class PanelIndex {
             this.railId = railId;
             this.panel = panel;
             this.edge = edge;
-            this.endShapes = panel.type().kind() == PsdType.Kind.GLASS_END ? new ConcurrentHashMap<>() : null;
+            this.endShapes = panel.type() != null && panel.type().kind() == PsdType.Kind.GLASS_END ? new ConcurrentHashMap<>() : null;
         }
 
         public BlockPos pair() {
