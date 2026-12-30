@@ -22,6 +22,8 @@
     "RouteSeamMixin",
     "PanelTargetMixin",
     "PsdRenderMixin",
+    "SodiumContextMixin",
+    "SodiumGeometryMixin",
     "RailModifierScreenMixin"
   ],
   "injectors": {

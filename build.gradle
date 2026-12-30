@@ -4,6 +4,31 @@ plugins {
 }
 
 version = project.mod_version
+if (project.hasProperty('mc1201')) {
+    project.ext.minecraft_version = "1.20.1"
+    project.ext.yarn_mappings = "1.20.1+build.10"
+    project.ext.fabric_version = "0.92.2+1.20.1"
+    def adapt = tasks.register('adapt1201', Sync) {
+        from 'src/main/java'
+        into layout.buildDirectory.dir('generated/legacy')
+        filteringCharset = 'UTF-8'
+        filesMatching('**/CurvifyPlacementState.java') {
+            filter { String line ->
+                if (line.contains('private static final Type<')) return '    /*'
+                if (line.contains('DataFixTypes.SAVED_DATA_MAP_DATA')) return line
+                if (line.trim() == ');') return '    */'
+                line.replace('getOrCreate(TYPE,', 'getOrCreate(CurvifyPlacementState::fromNbt, CurvifyPlacementState::new,')
+            }
+        }
+        filesMatching('**/*Screen.java') {
+            filter { String line -> line.replace('renderBackground(DrawContext context, int mouseX, int mouseY, float delta)', 'renderBackground(DrawContext context)')
+                .replace('renderBackground(context, mouseX, mouseY, delta)', 'renderBackground(context)')
+                .replace('super.render(context, mouseX', 'renderBackground(context); super.render(context, mouseX')
+                .replace('double horizontal, double vertical', 'double vertical').replace('horizontal, vertical', 'vertical') }
+        }
+    }
+    sourceSets.main.java.setSrcDirs([adapt])
+}
 group = project.maven_group
 
 base {
@@ -11,7 +36,7 @@ base {
 }
 
 tasks.withType(AbstractArchiveTask).configureEach {
-    archiveVersion = "v${project.version}+${project.minecraft_version}-Interaction"
+    archiveVersion = "v${project.version}+${project.minecraft_version}"
 }
 
 repositories {
@@ -31,7 +56,7 @@ dependencies {
     if (localMtr.exists()) {
         modImplementation files(localMtr)
     } else {
-        modImplementation 'maven.modrinth:XKPAmI6u:Xurz5xWy'
+        modImplementation "maven.modrinth:XKPAmI6u:${project.hasProperty('mc1201') ? '5cxaj3g8' : 'Xurz5xWy'}"
     }
 
     testImplementation platform('org.junit:junit-bom:5.10.2')
@@ -48,7 +73,10 @@ loom {
 if (project.hasProperty('curveTest')) {
     if (project.hasProperty('testRenderMods')) {
         dependencies {
-            modRuntimeOnly fileTree(dir: project.testRenderMods, include: ['sodium-fabric-*.jar', 'indium-*.jar'])
+            modRuntimeOnly fileTree(dir: project.testRenderMods, include: project.hasProperty('nativeSodium') ? ['sodium-fabric-*.jar'] : ['sodium-fabric-*.jar', 'indium-*.jar'])
+            if (project.hasProperty('testTianjin')) {
+                modRuntimeOnly fileTree(dir: project.testRenderMods, include: ['Tianjin-Metro-*.jar', 'filters-fabric-*.jar'])
+            }
         }
     }
     sourceSets.main.java.srcDir 'src/curveTest/java'
@@ -67,7 +95,7 @@ processResources {
     inputs.property 'version', project.version
 
     filesMatching('fabric.mod.json') {
-        expand 'version': project.version
+        expand version: project.version, minecraft: project.minecraft_version
     }
 }
 

@@ -3,7 +3,7 @@
   "id": "curvify",
   "version": "${version}",
   "name": "Curvify",
-  "description": "Build curved platforms with MTR screen doors. Place sections by hand or repeat a pattern, merge glass and sync headers along the curve.",
+  "description": "Build curved platform edges and optionally add screen doors from MTR and compatible add-ons. Place sections by hand or repeat a pattern.",
   "authors": [
     "thekimcreates"
   ],
@@ -23,7 +23,7 @@
   ],
   "depends": {
     "fabricloader": ">=0.17.2",
-    "minecraft": "~1.20.4",
+    "minecraft": "${minecraft}",
     "java": ">=17",
     "fabric-api": "*",
     "mtr": ">=4.0.5"
